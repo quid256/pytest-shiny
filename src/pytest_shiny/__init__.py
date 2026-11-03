@@ -7,6 +7,6 @@ tests and catch :class:`RegressionError` if you need to.
 
 from __future__ import annotations
 
-from .plugin import RegressionError
+from .plugin import RegressionError, regression_test
 
-__all__ = ["RegressionError"]
+__all__ = ["RegressionError", "regression_test"]

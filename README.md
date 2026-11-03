@@ -68,6 +68,48 @@ def test_report(regression):
 
 This uses `test_report-summary.txt` and `test_report-details.txt`.
 
+### Wrapping the whole test body
+
+If you want to capture everything a test prints, use the `regression` marker
+instead of a `with` block:
+
+```python
+import pytest
+
+@pytest.mark.regression
+def test_report():
+    print_summary()
+    print_details()
+```
+
+The marker also accepts a name:
+
+```python
+@pytest.mark.regression("summary")
+def test_report():
+    print_summary()
+```
+
+There is a decorator equivalent if you prefer importing it directly:
+
+```python
+from pytest_shiny import regression_test
+
+@regression_test
+def test_report():
+    print_summary()
+
+@regression_test("summary")
+def test_report_named():
+    print_summary()
+```
+
+`@regression_test` can also be used as `@regression_test()` or
+`@regression_test(name="summary")`.
+
+Do not combine the marker/decorator with an explicit `with regression():` block
+in the same test; the marker already wraps the entire test body.
+
 ### Updating golden files
 
 Run pytest with `--regen` to rewrite golden files for regression tests that
@@ -112,7 +154,8 @@ tests/failure_outputs/<test path>.md
 These files are removed automatically when the test passes again, and empty
 directories are cleaned up at the end of the session.
 
-The location can be changed with the `shiny_failure_output_dir` ini option:
+The location can be changed with the `shiny_failure_output_dir` ini option.
+It is a normal pytest ini option, so it can be set in `pyproject.toml`:
 
 ```toml
 [tool.pytest.ini_options]
@@ -125,6 +168,9 @@ Set it to an empty string to disable failure output files entirely:
 [tool.pytest.ini_options]
 shiny_failure_output_dir = ""
 ```
+
+It can also be set in `pytest.ini`, `tox.ini`, or `setup.cfg` using the usual
+pytest configuration syntax.
 
 ## Notes on naming
 

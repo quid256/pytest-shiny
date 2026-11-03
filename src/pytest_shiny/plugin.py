@@ -39,6 +39,32 @@ class RegressionError(Exception):
     """Raised when a regression golden file is missing or does not match."""
 
 
+def regression_test(func=None, *, name: str | None = None):
+    """Decorator form of ``@pytest.mark.regression``.
+
+    Can be used as ``@regression_test``, ``@regression_test()``,
+    ``@regression_test("part-two")``, or ``@regression_test(name="part-two")``.
+    """
+    if callable(func):
+        return pytest.mark.regression(name=name)(func)
+
+    if func is not None:
+        name = func
+
+    def decorate(f):
+        return pytest.mark.regression(name=name)(f)
+
+    return decorate
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "regression(name=None): capture stdout/stderr for the whole test and "
+        "compare it with a golden file",
+    )
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("regressions")
     group.addoption(
@@ -162,6 +188,37 @@ def regression(
                 raise RegressionError("Regression file didn't match")
 
     return mgr
+
+
+def _regression_marker_name(marker: Any) -> str | None:
+    if marker is None:
+        return None
+    if marker.args:
+        return marker.args[0]
+    return marker.kwargs.get("name")
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Make sure the regression fixture is available for marked tests."""
+    if item.get_closest_marker("regression") is None:
+        return
+    if not hasattr(item, "fixturenames"):
+        return
+    if "regression" not in item.fixturenames:
+        item.fixturenames.append("regression")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item: pytest.Item):
+    """Wrap the entire test body when it is marked with ``regression``."""
+    marker = item.get_closest_marker("regression")
+    if marker is None:
+        yield
+        return
+
+    regression = item.funcargs["regression"]
+    with regression(_regression_marker_name(marker)):
+        yield
 
 
 def _normalize(text: str) -> str:

@@ -194,3 +194,81 @@ def test_failure_output_can_be_disabled(pytester: pytest.Pytester) -> None:
     pytester.runpytest().assert_outcomes(failed=1)
 
     assert not (pytester.path / "tests" / "failure_outputs").exists()
+
+
+def test_marker_wraps_entire_test(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_marked="""
+        import pytest
+
+        @pytest.mark.regression
+        def test_marked():
+            print("marked output")
+        """
+    )
+
+    result = pytester.runpytest()
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*Regression test file didn't exist*"])
+
+    golden = pytester.path / "test_marked" / "test_marked.txt"
+    assert golden.read_text() == "marked output"
+
+    pytester.runpytest().assert_outcomes(passed=1)
+
+
+def test_marker_accepts_name(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_marked="""
+        import pytest
+
+        @pytest.mark.regression("part-two")
+        def test_marked():
+            print("second part")
+        """
+    )
+
+    pytester.runpytest().assert_outcomes(failed=1)
+
+    golden = pytester.path / "test_marked" / "test_marked-part-two.txt"
+    assert golden.read_text() == "second part"
+
+    pytester.runpytest().assert_outcomes(passed=1)
+
+
+def test_decorator_wraps_entire_test(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_decorated="""
+        from pytest_shiny import regression_test
+
+        @regression_test
+        def test_decorated():
+            print("decorated output")
+        """
+    )
+
+    pytester.runpytest().assert_outcomes(failed=1)
+
+    golden = pytester.path / "test_decorated" / "test_decorated.txt"
+    assert golden.read_text() == "decorated output"
+
+    pytester.runpytest().assert_outcomes(passed=1)
+
+
+def test_decorator_accepts_name(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_decorated="""
+        from pytest_shiny import regression_test
+
+        @regression_test("part-two")
+        def test_decorated():
+            print("second part")
+        """
+    )
+
+    pytester.runpytest().assert_outcomes(failed=1)
+
+    golden = pytester.path / "test_decorated" / "test_decorated-part-two.txt"
+    assert golden.read_text() == "second part"
+
+    pytester.runpytest().assert_outcomes(passed=1)
