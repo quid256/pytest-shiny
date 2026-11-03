@@ -1,5 +1,9 @@
 # pytest-shiny
 
+> [!CAUTION]
+> This code was pulled out of a larger project via LLM w/ very little supervision. Use at
+> your own risk.
+
 Golden-file testing for pytest, driven by captured stdout/stderr.
 
 Write a test that prints whatever you want to lock down, wrap it in the
@@ -24,16 +28,8 @@ tests/test_report/test_report.txt
 
 ## Installation
 
-From a git repository:
-
 ```bash
-uv add --dev "pytest-shiny @ git+https://github.com/you/pytest-shiny"
-```
-
-For a local checkout:
-
-```bash
-uv add --dev "pytest-shiny @ git+file:///home/chris/dev/pytest-shiny"
+uv add --dev "git+https://github.com/quid256/pytest-shiny"
 ```
 
 The package registers itself as a pytest plugin through the `pytest11` entry
@@ -137,8 +133,8 @@ If stderr is empty, only the stdout text is stored.
 
 ### Stable terminal width
 
-The plugin sets `COLUMNS=500` for the duration of the test session (and again
-inside each `golden_file()` block) so output that depends on terminal width is
+The plugin sets the environment var `COLUMNS=500` for the duration of the test session
+(and again inside each `golden_file()` block) so output that depends on terminal width is
 stable across machines.
 
 ## Failure output files
@@ -170,8 +166,3 @@ shiny_failure_output_dir = ""
 
 It can also be set in `pytest.ini`, `tox.ini`, or `setup.cfg` using the usual
 pytest configuration syntax.
-
-## Notes on naming
-
-`pytest-shiny` follows the usual `pytest-*` naming convention for pytest
-plugins. The import package is `pytest_shiny`.
