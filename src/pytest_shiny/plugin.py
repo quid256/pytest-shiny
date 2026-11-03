@@ -208,17 +208,16 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
         item.fixturenames.append("regression")
 
 
-@pytest.hookimpl(hookwrapper=True)
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item):
     """Wrap the entire test body when it is marked with ``regression``."""
     marker = item.get_closest_marker("regression")
     if marker is None:
-        yield
-        return
+        return (yield)
 
     regression = item.funcargs["regression"]
     with regression(_regression_marker_name(marker)):
-        yield
+        return (yield)
 
 
 def _normalize(text: str) -> str:
