@@ -7,24 +7,14 @@
 Golden-file testing for pytest, driven by captured stdout/stderr.
 
 Write a test that prints whatever you want to lock down, wrap it in the
-`golden_file` fixture, and the plugin compares the captured output against a
-text file next to your test module. If the file does not exist yet, it is
-created and the test fails once so you can review it.
+`golden_file` fixture, and the plugin captures the output into a text file next
+to your test module. The test passes when the file matches the version staged in
+git. If no errors are raised, a test run writes the captured output to the worktree
 
-```python
-def test_report(golden_file):
-    with golden_file():
-        print("some output")
-        print("more output")
-```
-
-The golden file is stored using the same directory convention as
-[`pytest-datadir`](https://pypi.org/project/pytest-datadir/):
-
-```text
-tests/test_report.py
-tests/test_report/test_report.txt
-```
+the test fails while that output differs from the staged version, so you can either
+- review the diff, modify the code, stage it when the diff looks right
+- modify the code until the diff goes away
+after which, the test will pass
 
 ## Installation
 
@@ -45,9 +35,18 @@ def test_constructor(golden_file):
         print(repr(MyThing(1, 2)))
 ```
 
-The first run creates `tests/test_constructor/test_constructor.txt` and fails
-with `GoldenFileError`. Review the file, commit it, and subsequent runs compare
-against it.
+The first run creates `tests/test_constructor/test_constructor.txt` (using the same
+directory convention as [`pytest-datadir`](https://pypi.org/project/pytest-datadir/)) and
+fails because the file is not tracked by git yet. Review the file, stage it (or rerun with
+`--stage-golden`), and subsequent runs compare the generated output against the staged
+version.
+
+Golden files are ordinary text files. They must be tracked by git, use UTF-8,
+and end with a newline. Linked git worktrees are supported.
+
+The plugin does not modify any git configuration; if it finds a bare repository,
+git-lfs, a git filter, a working-tree encoding, an unresolved merge conflict,
+or a gitignored golden file, it fails loudly.
 
 ### Multiple golden files per test
 
@@ -158,14 +157,24 @@ in the same test; the marker already wraps the entire test body.
 
 ### Updating golden files
 
-Run pytest with `--regen-golden` to rewrite golden files for tests that fail:
+A successful test run always writes the captured output to the golden file. The
+test fails if that differs from the staged version. Accept the change by staging
+the file:
 
 ```bash
-pytest --regen-golden
+git add tests/test_report/test_report.txt
+```
+
+Or let pytest stage golden files that it generated or updated during the run:
+
+```bash
+pytest --stage-golden
 ```
 
 The test still fails for that run (so you notice the change), but the file is
-updated. Run pytest again to confirm it passes.
+written and staged. Run pytest again to confirm it passes.
+
+`--regen-golden` is kept as a deprecated alias for `--stage-golden`.
 
 ### stdout and stderr
 
@@ -179,7 +188,15 @@ STDERR:
 ...
 ```
 
-If stderr is empty, only the stdout text is stored.
+If stderr is empty, only the stdout text is stored. Output is normalized to LF
+line endings with one trailing newline for non-empty text.
+
+### Duplicate golden files
+
+The plugin reserves golden file paths for marker/decorator tests at collection
+time, and checks for collisions again at runtime for explicit `with` blocks. It
+fails if two tests use the same path. This can happen, for example, when two test
+classes in the same module define methods with the same name.
 
 ### Stable terminal width
 
@@ -189,14 +206,14 @@ stable across machines.
 
 ## Failure output files
 
-When a test fails during the call phase, the plugin writes a Markdown file with
-the traceback and captured output:
+When a test fails during the call phase (i.e., raises an exception),
+the plugin writes a Markdown file with the traceback and captured output:
 
 ```text
 tests/failure_outputs/<test path>.md
 ```
 
-These files are removed automatically when the test passes again, and empty
+These files are removed automatically when the test stops failing, and empty
 directories are cleaned up at the end of the session.
 
 The location can be changed with the `shiny_failure_output_dir` ini option.

@@ -12,7 +12,10 @@ module (the same convention used by ``pytest-datadir``)::
     tests/test_something.py
     tests/test_something/test_something.txt
 
-Pass ``--regen-golden`` to rewrite golden files for tests that fail.
+Golden files are tracked in git.  A successful test run writes the captured
+output to the golden file and then compares it with the staged version.  The
+test fails while the file has unstaged changes.  Pass ``--stage-golden`` to
+stage golden files generated during the run.
 """
 
 from __future__ import annotations
@@ -21,7 +24,11 @@ import contextlib
 import difflib
 import os
 import re
+import stat
+import subprocess
+import tempfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -40,6 +47,249 @@ _UNKEYED = object()
 
 class GoldenFileError(Exception):
     """Raised when a golden file is missing or does not match."""
+
+
+@dataclass(frozen=True)
+class _GitRepo:
+    root: Path
+    relative_path: Path
+
+    @property
+    def pathspec(self) -> str:
+        return self.relative_path.as_posix()
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["git", "-C", os.fspath(cwd), *args],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError as exc:
+        raise GoldenFileError(
+            "Golden files require git, but the git executable was not found"
+        ) from exc
+
+
+def _raise_git_error(action: str, result: subprocess.CompletedProcess[bytes]) -> None:
+    stderr = result.stderr.decode("utf-8", "replace").strip()
+    raise GoldenFileError(
+        f"{action} failed (git exited with {result.returncode}): {stderr}"
+    )
+
+
+def _nearest_existing_dir(path: Path) -> Path:
+    current = path
+    while not current.exists() and current != current.parent:
+        current = current.parent
+    return current if current.is_dir() else current.parent
+
+
+def _check_golden_attributes(repo_root: Path, relative_path: Path) -> None:
+    """Reject git attributes that would stop index bytes matching worktree bytes."""
+    result = _git(
+        repo_root,
+        "check-attr",
+        "-z",
+        "filter",
+        "working-tree-encoding",
+        "eol",
+        "--",
+        relative_path.as_posix(),
+    )
+    if result.returncode != 0:
+        _raise_git_error(
+            f"Could not inspect git attributes for {relative_path.as_posix()}",
+            result,
+        )
+
+    parts = result.stdout.split(b"\0")
+    for index in range(0, len(parts) - 2, 3):
+        _path, attribute, value = parts[index : index + 3]
+        decoded_attribute = os.fsdecode(attribute)
+        decoded_value = os.fsdecode(value)
+        if decoded_attribute == "eol" and decoded_value != "crlf":
+            continue
+        if decoded_value not in {"unspecified", "unset"}:
+            raise GoldenFileError(
+                "Golden files do not support git filters, working-tree "
+                "encodings, or CRLF conversion "
+                f"(attribute {decoded_attribute}={decoded_value} "
+                f"for {relative_path.as_posix()})"
+            )
+
+
+def _repo_for_path(path: Path) -> _GitRepo:
+    start = _nearest_existing_dir(path.parent)
+
+    bare = _git(start, "rev-parse", "--is-bare-repository")
+    if bare.returncode == 0 and bare.stdout.strip() == b"true":
+        raise GoldenFileError(
+            f"Golden files are not supported in a bare git repository: {start}"
+        )
+
+    top = _git(start, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        _raise_git_error(
+            f"Golden files require a git work tree containing {start}", top
+        )
+
+    root = Path(os.fsdecode(top.stdout.strip())).resolve()
+    try:
+        relative_path = path.resolve().relative_to(root)
+    except ValueError as exc:
+        raise GoldenFileError(
+            f"Golden file {path} is outside the git work tree {root}"
+        ) from exc
+
+    _check_golden_attributes(root, relative_path)
+    return _GitRepo(root=root, relative_path=relative_path)
+
+
+def _is_gitignored(repo: _GitRepo) -> bool:
+    result = _git(repo.root, "check-ignore", "-q", "--", repo.pathspec)
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    _raise_git_error(f"Could not check whether {repo.relative_path} is ignored", result)
+    raise AssertionError("unreachable")
+
+
+def _index_blob(repo: _GitRepo) -> bytes | None:
+    """Return the staged blob for the golden file, or None if it is not tracked."""
+    unmerged = _git(repo.root, "ls-files", "-u", "-z", "--", repo.pathspec)
+    if unmerged.returncode != 0:
+        _raise_git_error(f"Could not inspect the index for {repo.relative_path}", unmerged)
+    if unmerged.stdout:
+        raise GoldenFileError(
+            f"Golden file {repo.relative_path} has unresolved merge conflicts"
+        )
+
+    result = _git(repo.root, "ls-files", "-s", "-z", "--", repo.pathspec)
+    if result.returncode != 0:
+        _raise_git_error(f"Could not inspect the index for {repo.relative_path}", result)
+
+    entries = [entry for entry in result.stdout.split(b"\0") if entry]
+    if not entries:
+        return None
+    if len(entries) != 1:
+        raise GoldenFileError(
+            f"Golden file {repo.relative_path} has multiple index entries"
+        )
+
+    metadata, separator, _path = entries[0].partition(b"\t")
+    if not separator:
+        raise GoldenFileError(
+            f"Could not parse the index entry for {repo.relative_path}"
+        )
+
+    mode, object_id, stage = metadata.split()
+    if stage != b"0":
+        raise GoldenFileError(
+            f"Golden file {repo.relative_path} has unresolved merge conflicts"
+        )
+    if mode == b"120000":
+        raise GoldenFileError(
+            f"Golden file {repo.relative_path} is a symlink; symlinks are not supported"
+        )
+    if set(object_id) == {ord("0")}:
+        raise GoldenFileError(
+            f"Golden file {repo.relative_path} has an intent-to-add index entry; "
+            "stage its contents with git add"
+        )
+
+    blob = _git(repo.root, "cat-file", "blob", os.fsdecode(object_id))
+    if blob.returncode != 0:
+        _raise_git_error(f"Could not read the staged version of {repo.relative_path}", blob)
+    if blob.stdout.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
+        raise GoldenFileError(
+            f"Golden file {repo.relative_path} is stored with git-lfs; "
+            "git-lfs is not supported for golden files"
+        )
+    return blob.stdout
+
+
+def _decode_golden(blob: bytes, description: str) -> str:
+    try:
+        return blob.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise GoldenFileError(
+            f"{description} is not valid UTF-8; golden files must be UTF-8 text"
+        ) from exc
+
+
+def _write_golden_file(path: Path, data: bytes) -> None:
+    try:
+        current = path.read_bytes()
+        existing_mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        current = None
+        existing_mode = None
+    except OSError as exc:
+        raise GoldenFileError(f"Could not read golden file {path}: {exc}") from exc
+
+    if current == data:
+        return
+
+    if existing_mode is None:
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        existing_mode = 0o666 & ~current_umask
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+        )
+        try:
+            with os.fdopen(fd, "wb") as temp_file:
+                temp_file.write(data)
+            os.chmod(temp_name, existing_mode)
+            os.replace(temp_name, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
+            raise
+    except OSError as exc:
+        raise GoldenFileError(f"Could not write golden file {path}: {exc}") from exc
+
+
+def _stage_golden_file(repo: _GitRepo) -> None:
+    result = _git(repo.root, "add", "--", repo.pathspec)
+    if result.returncode != 0:
+        _raise_git_error(f"Could not stage golden file {repo.relative_path}", result)
+
+
+def _canonicalize_golden_output(text: str) -> str:
+    """Use LF line endings and exactly one trailing newline for non-empty text."""
+    text = text.replace("\r\n", "\n")
+    if not text:
+        return ""
+    return text.rstrip("\n") + "\n"
+
+
+def _golden_file_path(datadir: Path, node_name: str, name: str | None) -> Path:
+    suffix = f"-{name}" if name else ""
+    return datadir / f"{node_name}{suffix}.txt"
+
+
+def _register_golden_path(session: pytest.Session, path: Path, nodeid: str) -> None:
+    registry: dict[Path, str] | None = getattr(session, "_shiny_golden_paths", None)
+    if registry is None:
+        registry = {}
+        session._shiny_golden_paths = registry  # type: ignore[attr-defined]
+
+    key = path.resolve()
+    previous = registry.get(key)
+    if previous is not None and previous != nodeid:
+        raise GoldenFileError(
+            f"Duplicate golden file {path}: used by more than one test: "
+            f"{previous!r} and {nodeid!r}"
+        )
+    registry[key] = nodeid
 
 
 def _anchor_pattern(pattern: str) -> str:
@@ -230,10 +480,16 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("golden files")
     group.addoption(
+        "--stage-golden",
+        action="store_true",
+        default=False,
+        help="Stage golden files generated or updated during this run",
+    )
+    group.addoption(
         "--regen-golden",
         action="store_true",
         default=False,
-        help="Regenerate all failed golden files in this run",
+        help="Deprecated alias for --stage-golden",
     )
     parser.addini(
         "shiny_failure_output_dir",
@@ -252,10 +508,9 @@ def _shiny_terminal_width(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(name="golden_file")
 def _golden_file_fixture(
     request: pytest.FixtureRequest,
-    lazy_datadir: Any,
     original_datadir: Path,
 ):
-    """Capture stdout/stderr and compare it with a golden file.
+    """Capture stdout/stderr and check it against the staged golden file.
 
     The fixture returns a context manager.  The golden file name is the test
     name, optionally suffixed with ``-<name>`` when the context manager is
@@ -272,7 +527,9 @@ def _golden_file_fixture(
 
     ``diff_levels`` can be passed to customize how the diff is aligned.
     """
-    regen = request.config.getoption("--regen-golden")
+    stage = request.config.getoption("--stage-golden") or request.config.getoption(
+        "--regen-golden"
+    )
     terminal_writer = (
         request.config.get_terminal_writer()
         if request.config.pluginmanager.hasplugin("terminalreporter")
@@ -283,9 +540,9 @@ def _golden_file_fixture(
     def mgr(
         name: str | None = None, *, diff_levels: Sequence[str] | None = None
     ) -> Iterator[None]:
-        golden_name = request.node.name + (f"-{name}" if name else "")
-        to_file_path = original_datadir / f"{golden_name}.txt"
-        from_file_path = lazy_datadir / f"{golden_name}.txt"
+        to_file_path = _golden_file_path(original_datadir, request.node.name, name)
+        _register_golden_path(request.session, to_file_path, request.node.nodeid)
+        repo = _repo_for_path(to_file_path)
 
         out_buffer = StringIO()
         err_buffer = StringIO()
@@ -314,12 +571,14 @@ def _golden_file_fixture(
             else:
                 os.environ["COLUMNS"] = cur_cols  # type: ignore[assignment]
 
-        out = out_buffer.getvalue().strip()
-        err = err_buffer.getvalue().strip()
-        if not err:
+        out = out_buffer.getvalue()
+        err = err_buffer.getvalue()
+        if not err.strip():
             combined_output = out
         else:
             combined_output = f"STDOUT:\n{out}\n\nSTDERR:\n{err}"
+        combined_output = _canonicalize_golden_output(combined_output)
+        combined_bytes = combined_output.encode("utf-8")
 
         def _print_diff(stored: str, computed: str) -> None:
             print("*" * 20 + " STORED " + "*" * 20)
@@ -330,22 +589,46 @@ def _golden_file_fixture(
             diff_string = _format_diff(stored, computed, diff_levels)
             print(_colorize_diff(diff_string, terminal_writer))
 
-        if not from_file_path.is_file():
+        baseline_blob = _index_blob(repo)
+        if baseline_blob is None:
+            if _is_gitignored(repo):
+                raise GoldenFileError(
+                    f"Golden file {to_file_path} is ignored by git; "
+                    "golden files must be tracked by git"
+                )
+
             _print_diff("", combined_output)
+            _write_golden_file(to_file_path, combined_bytes)
+            if stage:
+                _stage_golden_file(repo)
+                raise GoldenFileError(
+                    "Golden file didn't exist in git's index; generated and "
+                    f"staged it (it is not tracked by git): {to_file_path}"
+                )
+            raise GoldenFileError(
+                "Golden file didn't exist in git's index; generated it "
+                f"(it is not tracked by git): {to_file_path}. "
+                f"Stage it with: git add {to_file_path}"
+            )
 
-            to_file_path.parent.mkdir(exist_ok=True, parents=True)
-            to_file_path.write_text(combined_output)
-            raise GoldenFileError("Golden file didn't exist, just generated it")
+        baseline = _decode_golden(
+            baseline_blob, f"Staged golden file {repo.relative_path}"
+        )
+        if baseline != combined_output:
+            _print_diff(baseline, combined_output)
+            _write_golden_file(to_file_path, combined_bytes)
+            if stage:
+                _stage_golden_file(repo)
+                raise GoldenFileError(
+                    "Golden file didn't match its staged version. Updated golden "
+                    f"file and staged the new version: {to_file_path}"
+                )
+            raise GoldenFileError(
+                f"Golden file didn't match its staged version: {to_file_path}. "
+                f"Stage it with: git add {to_file_path}"
+            )
 
-        cur_val = from_file_path.read_text().strip()
-        if cur_val != combined_output:
-            _print_diff(cur_val, combined_output)
-
-            if regen:
-                to_file_path.write_text(combined_output)
-                raise GoldenFileError("Updated golden file")
-            else:
-                raise GoldenFileError("Golden file didn't match")
+        _write_golden_file(to_file_path, combined_bytes)
 
     return mgr
 
@@ -357,6 +640,25 @@ def _golden_file_marker_options(
         return None, None
     name = marker.args[0] if marker.args else marker.kwargs.get("name")
     return name, marker.kwargs.get("diff_levels")
+
+
+def pytest_collection_modifyitems(
+    session: pytest.Session, config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Reserve golden file paths for marked tests before any test runs."""
+    for item in items:
+        marker = item.get_closest_marker("golden_file")
+        if marker is None:
+            continue
+
+        name, _diff_levels = _golden_file_marker_options(marker)
+        item_path = getattr(item, "path", None) or item.fspath
+        original_datadir = Path(item_path).with_suffix("")
+        golden_path = _golden_file_path(original_datadir, item.name, name)
+        try:
+            _register_golden_path(session, golden_path, item.nodeid)
+        except GoldenFileError as exc:
+            raise pytest.UsageError(str(exc)) from exc
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
