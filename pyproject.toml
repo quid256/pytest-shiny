@@ -1,7 +1,7 @@
 [project]
 name = "pytest-shiny"
 version = "0.1.0"
-description = "Golden-file regression testing for pytest, driven by captured stdout/stderr."
+description = "Golden-file testing for pytest, driven by captured stdout/stderr."
 readme = "README.md"
 authors = [
     { name = "chris", email = "quidnovum@gmail.com" }

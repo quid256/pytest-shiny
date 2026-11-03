@@ -15,15 +15,15 @@ def _write_golden(pytester: pytest.Pytester, test_name: str, contents: str) -> P
 def test_missing_golden_file_is_created_and_fails(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_output="""
-        def test_output(regression):
-            with regression():
+        def test_output(golden_file):
+            with golden_file():
                 print("hello")
         """
     )
 
     result = pytester.runpytest()
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*Regression test file didn't exist*"])
+    result.stdout.fnmatch_lines(["*Golden file didn't exist*"])
 
     golden = pytester.path / "test_output" / "test_output.txt"
     assert golden.read_text() == "hello"
@@ -35,8 +35,8 @@ def test_missing_golden_file_is_created_and_fails(pytester: pytest.Pytester) -> 
 def test_matching_golden_file_passes(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_output="""
-        def test_output(regression):
-            with regression():
+        def test_output(golden_file):
+            with golden_file():
                 print("hello")
         """
     )
@@ -48,8 +48,8 @@ def test_matching_golden_file_passes(pytester: pytest.Pytester) -> None:
 def test_mismatch_fails_and_shows_diff(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_output="""
-        def test_output(regression):
-            with regression():
+        def test_output(golden_file):
+            with golden_file():
                 print("new")
         """
     )
@@ -59,7 +59,7 @@ def test_mismatch_fails_and_shows_diff(pytester: pytest.Pytester) -> None:
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(
         [
-            "*Regression file didn't match*",
+            "*Golden file didn't match*",
             "*STORED*",
             "*old*",
             "*COMPUTED*",
@@ -73,8 +73,8 @@ def test_mismatch_fails_and_shows_diff(pytester: pytest.Pytester) -> None:
 def test_regen_updates_golden_file(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_output="""
-        def test_output(regression):
-            with regression():
+        def test_output(golden_file):
+            with golden_file():
                 print("new")
         """
     )
@@ -82,17 +82,17 @@ def test_regen_updates_golden_file(pytester: pytest.Pytester) -> None:
 
     result = pytester.runpytest("--regen")
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*Updated regression test file*"])
+    result.stdout.fnmatch_lines(["*Updated golden file*"])
     assert golden.read_text() == "new"
 
     pytester.runpytest().assert_outcomes(passed=1)
 
 
-def test_named_regression_uses_suffix(pytester: pytest.Pytester) -> None:
+def test_named_golden_file_uses_suffix(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_output="""
-        def test_output(regression):
-            with regression("part-two"):
+        def test_output(golden_file):
+            with golden_file("part-two"):
                 print("second part")
         """
     )
@@ -108,8 +108,8 @@ def test_stderr_is_captured(pytester: pytest.Pytester) -> None:
         test_output="""
         import sys
 
-        def test_output(regression):
-            with regression():
+        def test_output(golden_file):
+            with golden_file():
                 print("out")
                 print("err", file=sys.stderr)
         """
@@ -201,7 +201,7 @@ def test_marker_wraps_entire_test(pytester: pytest.Pytester) -> None:
         test_marked="""
         import pytest
 
-        @pytest.mark.regression
+        @pytest.mark.golden_file
         def test_marked():
             print("marked output")
         """
@@ -209,7 +209,7 @@ def test_marker_wraps_entire_test(pytester: pytest.Pytester) -> None:
 
     result = pytester.runpytest()
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*Regression test file didn't exist*"])
+    result.stdout.fnmatch_lines(["*Golden file didn't exist*"])
 
     golden = pytester.path / "test_marked" / "test_marked.txt"
     assert golden.read_text() == "marked output"
@@ -222,7 +222,7 @@ def test_marker_accepts_name(pytester: pytest.Pytester) -> None:
         test_marked="""
         import pytest
 
-        @pytest.mark.regression("part-two")
+        @pytest.mark.golden_file("part-two")
         def test_marked():
             print("second part")
         """
@@ -239,9 +239,9 @@ def test_marker_accepts_name(pytester: pytest.Pytester) -> None:
 def test_decorator_wraps_entire_test(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_decorated="""
-        from pytest_shiny import regression_test
+        from pytest_shiny import golden_file
 
-        @regression_test
+        @golden_file
         def test_decorated():
             print("decorated output")
         """
@@ -258,9 +258,9 @@ def test_decorator_wraps_entire_test(pytester: pytest.Pytester) -> None:
 def test_decorator_accepts_name(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_decorated="""
-        from pytest_shiny import regression_test
+        from pytest_shiny import golden_file
 
-        @regression_test("part-two")
+        @golden_file("part-two")
         def test_decorated():
             print("second part")
         """

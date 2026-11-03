@@ -1,9 +1,9 @@
-"""pytest plugin implementing stdout/stderr golden-file regression tests.
+"""pytest plugin implementing stdout/stderr golden-file tests.
 
 Typical usage::
 
-    def test_something(regression):
-        with regression():
+    def test_something(golden_file):
+        with golden_file():
             print("this output is compared against the golden file")
 
 The golden file lives next to the test module, in a directory named after the
@@ -12,7 +12,7 @@ module (the same convention used by ``pytest-datadir``)::
     tests/test_something.py
     tests/test_something/test_something.txt
 
-Pass ``--regen`` to rewrite golden files for regression tests that fail.
+Pass ``--regen`` to rewrite golden files for tests that fail.
 """
 
 from __future__ import annotations
@@ -35,24 +35,24 @@ _DEFAULT_TERMINAL_WIDTH = "500"
 _DEFAULT_FAILURE_OUTPUT_DIR = "tests/failure_outputs"
 
 
-class RegressionError(Exception):
-    """Raised when a regression golden file is missing or does not match."""
+class GoldenFileError(Exception):
+    """Raised when a golden file is missing or does not match."""
 
 
-def regression_test(func=None, *, name: str | None = None):
-    """Decorator form of ``@pytest.mark.regression``.
+def golden_file(func=None, *, name: str | None = None):
+    """Decorator form of ``@pytest.mark.golden_file``.
 
-    Can be used as ``@regression_test``, ``@regression_test()``,
-    ``@regression_test("part-two")``, or ``@regression_test(name="part-two")``.
+    Can be used as ``@golden_file``, ``@golden_file()``,
+    ``@golden_file("part-two")``, or ``@golden_file(name="part-two")``.
     """
     if callable(func):
-        return pytest.mark.regression(name=name)(func)
+        return pytest.mark.golden_file(name=name)(func)
 
     if func is not None:
         name = func
 
     def decorate(f):
-        return pytest.mark.regression(name=name)(f)
+        return pytest.mark.golden_file(name=name)(f)
 
     return decorate
 
@@ -60,18 +60,18 @@ def regression_test(func=None, *, name: str | None = None):
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
-        "regression(name=None): capture stdout/stderr for the whole test and "
+        "golden_file(name=None): capture stdout/stderr for the whole test and "
         "compare it with a golden file",
     )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    group = parser.getgroup("regressions")
+    group = parser.getgroup("golden files")
     group.addoption(
         "--regen",
         action="store_true",
         default=False,
-        help="Regenerate all failed regression test files in this run",
+        help="Regenerate all failed golden files in this run",
     )
     parser.addini(
         "shiny_failure_output_dir",
@@ -87,8 +87,8 @@ def _shiny_terminal_width(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COLUMNS", _DEFAULT_TERMINAL_WIDTH)
 
 
-@pytest.fixture
-def regression(
+@pytest.fixture(name="golden_file")
+def _golden_file_fixture(
     request: pytest.FixtureRequest,
     lazy_datadir: Any,
     original_datadir: Path,
@@ -99,10 +99,10 @@ def regression(
     name, optionally suffixed with ``-<name>`` when the context manager is
     called with a name::
 
-        with regression():
+        with golden_file():
             ...
 
-        with regression("part-two"):
+        with golden_file("part-two"):
             ...
 
     The first form uses ``<test_name>.txt``; the second uses
@@ -130,7 +130,7 @@ def regression(
             ):
                 yield
         except BaseException:
-            print(">>>> FAILED WHILE ATTEMPTING TO GET STDOUT FOR REGRESSION TEST")
+            print(">>>> FAILED WHILE ATTEMPTING TO GET STDOUT FOR GOLDEN FILE TEST")
             print("STDOUT:")
             print(out_buffer.getvalue())
             print("STDERR:")
@@ -173,9 +173,7 @@ def regression(
 
             to_file_path.parent.mkdir(exist_ok=True, parents=True)
             to_file_path.write_text(combined_output)
-            raise RegressionError(
-                "Regression test file didn't exist, just generated it"
-            )
+            raise GoldenFileError("Golden file didn't exist, just generated it")
 
         cur_val = from_file_path.read_text().strip()
         if cur_val != combined_output:
@@ -183,14 +181,14 @@ def regression(
 
             if regen:
                 to_file_path.write_text(combined_output)
-                raise RegressionError("Updated regression test file")
+                raise GoldenFileError("Updated golden file")
             else:
-                raise RegressionError("Regression file didn't match")
+                raise GoldenFileError("Golden file didn't match")
 
     return mgr
 
 
-def _regression_marker_name(marker: Any) -> str | None:
+def _golden_file_marker_name(marker: Any) -> str | None:
     if marker is None:
         return None
     if marker.args:
@@ -199,24 +197,24 @@ def _regression_marker_name(marker: Any) -> str | None:
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    """Make sure the regression fixture is available for marked tests."""
-    if item.get_closest_marker("regression") is None:
+    """Make sure the golden_file fixture is available for marked tests."""
+    if item.get_closest_marker("golden_file") is None:
         return
     if not hasattr(item, "fixturenames"):
         return
-    if "regression" not in item.fixturenames:
-        item.fixturenames.append("regression")
+    if "golden_file" not in item.fixturenames:
+        item.fixturenames.append("golden_file")
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item):
-    """Wrap the entire test body when it is marked with ``regression``."""
-    marker = item.get_closest_marker("regression")
+    """Wrap the entire test body when it is marked with ``golden_file``."""
+    marker = item.get_closest_marker("golden_file")
     if marker is None:
         return (yield)
 
-    regression = item.funcargs["regression"]
-    with regression(_regression_marker_name(marker)):
+    golden_file_fixture = item.funcargs["golden_file"]
+    with golden_file_fixture(_golden_file_marker_name(marker)):
         return (yield)
 
 

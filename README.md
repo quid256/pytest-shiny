@@ -1,15 +1,15 @@
 # pytest-shiny
 
-Golden-file regression testing for pytest, driven by captured stdout/stderr.
+Golden-file testing for pytest, driven by captured stdout/stderr.
 
 Write a test that prints whatever you want to lock down, wrap it in the
-`regression` fixture, and the plugin compares the captured output against a
+`golden_file` fixture, and the plugin compares the captured output against a
 text file next to your test module. If the file does not exist yet, it is
 created and the test fails once so you can review it.
 
 ```python
-def test_report(regression):
-    with regression():
+def test_report(golden_file):
+    with golden_file():
         print("some output")
         print("more output")
 ```
@@ -44,13 +44,13 @@ point, so no `conftest.py` changes are required.
 ### Basic comparison
 
 ```python
-def test_constructor(regression):
-    with regression():
+def test_constructor(golden_file):
+    with golden_file():
         print(repr(MyThing(1, 2)))
 ```
 
 The first run creates `tests/test_constructor/test_constructor.txt` and fails
-with `RegressionError`. Review the file, commit it, and subsequent runs compare
+with `GoldenFileError`. Review the file, commit it, and subsequent runs compare
 against it.
 
 ### Multiple golden files per test
@@ -58,11 +58,11 @@ against it.
 Pass a name to the context manager:
 
 ```python
-def test_report(regression):
-    with regression("summary"):
+def test_report(golden_file):
+    with golden_file("summary"):
         print_summary()
 
-    with regression("details"):
+    with golden_file("details"):
         print_details()
 ```
 
@@ -70,13 +70,13 @@ This uses `test_report-summary.txt` and `test_report-details.txt`.
 
 ### Wrapping the whole test body
 
-If you want to capture everything a test prints, use the `regression` marker
+If you want to capture everything a test prints, use the `golden_file` marker
 instead of a `with` block:
 
 ```python
 import pytest
 
-@pytest.mark.regression
+@pytest.mark.golden_file
 def test_report():
     print_summary()
     print_details()
@@ -85,7 +85,7 @@ def test_report():
 The marker also accepts a name:
 
 ```python
-@pytest.mark.regression("summary")
+@pytest.mark.golden_file("summary")
 def test_report():
     print_summary()
 ```
@@ -93,27 +93,26 @@ def test_report():
 There is a decorator equivalent if you prefer importing it directly:
 
 ```python
-from pytest_shiny import regression_test
+from pytest_shiny import golden_file
 
-@regression_test
+@golden_file
 def test_report():
     print_summary()
 
-@regression_test("summary")
+@golden_file("summary")
 def test_report_named():
     print_summary()
 ```
 
-`@regression_test` can also be used as `@regression_test()` or
-`@regression_test(name="summary")`.
+`@golden_file` can also be used as `@golden_file()` or
+`@golden_file(name="summary")`.
 
-Do not combine the marker/decorator with an explicit `with regression():` block
+Do not combine the marker/decorator with an explicit `with golden_file():` block
 in the same test; the marker already wraps the entire test body.
 
 ### Updating golden files
 
-Run pytest with `--regen` to rewrite golden files for regression tests that
-fail:
+Run pytest with `--regen` to rewrite golden files for tests that fail:
 
 ```bash
 pytest --regen
@@ -139,7 +138,7 @@ If stderr is empty, only the stdout text is stored.
 ### Stable terminal width
 
 The plugin sets `COLUMNS=500` for the duration of the test session (and again
-inside each `regression()` block) so output that depends on terminal width is
+inside each `golden_file()` block) so output that depends on terminal width is
 stable across machines.
 
 ## Failure output files
