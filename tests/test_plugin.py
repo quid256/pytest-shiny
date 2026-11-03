@@ -70,6 +70,109 @@ def test_mismatch_fails_and_shows_diff(pytester: pytest.Pytester) -> None:
     )
 
 
+def test_diff_levels_align_keyed_lines(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_output=r"""
+        def test_output(golden_file):
+            with golden_file(diff_levels=[r"[ \t]*([0-9A-Fa-f]+):"]):
+                print("00000000: ADD RA, 0")
+                print("00000001: ADD RA, RB")
+                print("00000010: ADD RA, RL")
+        """
+    )
+    _write_golden(
+        pytester,
+        "test_output",
+        "00000000: Add(dest=RA, src=0)\n"
+        "00000001: Add(dest=RA, src=RB)\n"
+        "00000010: Add(dest=RA, src=RL)",
+    )
+
+    result = pytester.runpytest()
+    result.assert_outcomes(failed=1)
+
+    output = result.stdout.str()
+    expected_pairs = (
+        "-00000000: Add(dest=RA, src=0)\n"
+        "+00000000: ADD RA, 0\n"
+        "-00000001: Add(dest=RA, src=RB)\n"
+        "+00000001: ADD RA, RB\n"
+        "-00000010: Add(dest=RA, src=RL)\n"
+        "+00000010: ADD RA, RL"
+    )
+    assert expected_pairs in output
+
+
+def test_diff_levels_align_hierarchical_headers(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_output=r"""
+        from pytest_shiny import golden_file
+
+        @golden_file(diff_levels=[
+            r"(HEADER [^\n]*)",
+            r"[ \t]+(SUBHEADER [^\n]*)",
+            r"[ \t]*([0-9A-Fa-f]+):",
+        ])
+        def test_output():
+            print("HEADER A")
+            print("  SUBHEADER X")
+            print("    00000000: new-alpha")
+            print("    00000001: new-beta")
+            print("  SUBHEADER Y")
+            print("    00000000: new-gamma")
+            print("HEADER B")
+            print("  SUBHEADER X")
+            print("    00000000: new-delta")
+        """
+    )
+    _write_golden(
+        pytester,
+        "test_output",
+        "HEADER A\n"
+        "  SUBHEADER X\n"
+        "    00000000: old-alpha\n"
+        "    00000001: old-beta\n"
+        "  SUBHEADER Y\n"
+        "    00000000: old-gamma\n"
+        "HEADER B\n"
+        "  SUBHEADER X\n"
+        "    00000000: old-delta",
+    )
+
+    result = pytester.runpytest()
+    result.assert_outcomes(failed=1)
+
+    output = result.stdout.str()
+    expected_pairs = [
+        "-    00000000: old-alpha\n+    00000000: new-alpha",
+        "-    00000001: old-beta\n+    00000001: new-beta",
+        "-    00000000: old-gamma\n+    00000000: new-gamma",
+        "-    00000000: old-delta\n+    00000000: new-delta",
+    ]
+    positions = [output.index(pair) for pair in expected_pairs]
+    assert positions == sorted(positions)
+
+
+def test_diff_uses_ansi_colors_when_enabled(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _write_golden(pytester, "test_output", "old")
+
+    result = pytester.runpytest("--color=yes")
+    result.assert_outcomes(failed=1)
+
+    output = result.stdout.str()
+    assert "\x1b[31m-old\x1b[0m" in output
+    assert "\x1b[32m+new\x1b[0m" in output
+
+
 def test_regen_golden_updates_golden_file(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_output="""

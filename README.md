@@ -64,6 +64,56 @@ def test_report(golden_file):
 
 This uses `test_report-summary.txt` and `test_report-details.txt`.
 
+### Custom diff alignment
+
+By default, golden files are compared with a normal line-based diff. If your
+output is structured, pass `diff_levels` to align related lines before diffing:
+
+```python
+def test_disassembly(golden_file):
+    with golden_file(diff_levels=[r"[ \t]*([0-9A-Fa-f]+):"]):
+        print_disassembly()
+```
+
+Each entry in `diff_levels` is a regex that defines one alignment level:
+
+- It is matched at the start of a line. You do not need to write `^`.
+- It must contain exactly one capture group. The captured text is used as the
+  alignment key.
+- A match starts a chunk that runs until the next match. Chunks are always whole
+  lines.
+- The next level is applied recursively inside paired chunks.
+- When no levels remain, the chunk bodies are compared with a normal line diff.
+
+For example, the config above groups output by address, so lines with the same
+address are shown next to each other in the diff.
+
+Levels can be nested to align hierarchical output:
+
+```python
+@golden_file(diff_levels=[
+    r"(HEADER [^\n]*)",
+    r"[ \t]+(SUBHEADER [^\n]*)",
+    r"[ \t]*([0-9A-Fa-f]+):",
+])
+def test_report():
+    print_report()
+```
+
+This aligns headers first, then subheaders within each header, then address-keyed
+records within each subheader, then finally line-diffs the record bodies. The
+same `diff_levels` argument is available on the context manager, decorator, and
+`@pytest.mark.golden_file` marker.
+
+Regexes are compiled with `re.MULTILINE`, so `^` and `$` refer to line
+boundaries. Use `[ \t]*` rather than `\s*` for indentation, since `\s` also
+matches newlines. Inline flags such as `(?i)` are supported.
+
+The rendered diff is colored using pytest's normal color settings: removed lines
+are red, added lines are green, and hunk headers are cyan. Pass `--color=no` or
+set `NO_COLOR` to disable colors. Failure output files are written without ANSI
+codes.
+
 ### Wrapping the whole test body
 
 If you want to capture everything a test prints, use the `golden_file` marker
