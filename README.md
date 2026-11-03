@@ -112,10 +112,10 @@ in the same test; the marker already wraps the entire test body.
 
 ### Updating golden files
 
-Run pytest with `--regen` to rewrite golden files for tests that fail:
+Run pytest with `--regen-golden` to rewrite golden files for tests that fail:
 
 ```bash
-pytest --regen
+pytest --regen-golden
 ```
 
 The test still fails for that run (so you notice the change), but the file is

@@ -70,7 +70,7 @@ def test_mismatch_fails_and_shows_diff(pytester: pytest.Pytester) -> None:
     )
 
 
-def test_regen_updates_golden_file(pytester: pytest.Pytester) -> None:
+def test_regen_golden_updates_golden_file(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         test_output="""
         def test_output(golden_file):
@@ -80,7 +80,7 @@ def test_regen_updates_golden_file(pytester: pytest.Pytester) -> None:
     )
     golden = _write_golden(pytester, "test_output", "old")
 
-    result = pytester.runpytest("--regen")
+    result = pytester.runpytest("--regen-golden")
     result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["*Updated golden file*"])
     assert golden.read_text() == "new"

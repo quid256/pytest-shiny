@@ -12,7 +12,7 @@ module (the same convention used by ``pytest-datadir``)::
     tests/test_something.py
     tests/test_something/test_something.txt
 
-Pass ``--regen`` to rewrite golden files for tests that fail.
+Pass ``--regen-golden`` to rewrite golden files for tests that fail.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("golden files")
     group.addoption(
-        "--regen",
+        "--regen-golden",
         action="store_true",
         default=False,
         help="Regenerate all failed golden files in this run",
@@ -108,7 +108,7 @@ def _golden_file_fixture(
     The first form uses ``<test_name>.txt``; the second uses
     ``<test_name>-part-two.txt``.
     """
-    regen = request.config.getoption("--regen")
+    regen = request.config.getoption("--regen-golden")
 
     @contextmanager
     def mgr(name: str | None = None) -> Iterator[None]:
