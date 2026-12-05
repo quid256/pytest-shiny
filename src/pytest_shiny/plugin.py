@@ -80,6 +80,44 @@ class _GoldenStatus:
 
 
 @dataclass(frozen=True)
+class _GoldenReprCrash:
+    message: str
+
+    def __str__(self) -> str:
+        return self.message
+
+
+@dataclass(frozen=True)
+class _GoldenFailureRepr:
+    """Concise replacement for a golden failure traceback."""
+
+    message: str
+    context: str | None = None
+    diff: str | None = None
+
+    @property
+    def reprcrash(self) -> _GoldenReprCrash:
+        return _GoldenReprCrash(self.message)
+
+    def toterminal(self, out: Any) -> None:
+        out.line(self.message)
+        if self.context:
+            out.line("")
+            out.line(self.context)
+        if self.diff:
+            out.line("")
+            out.line(_colorize_diff(self.diff, out))
+
+    def __str__(self) -> str:
+        parts = [self.message]
+        if self.context:
+            parts.extend(("", self.context))
+        if self.diff:
+            parts.extend(("", self.diff))
+        return "\n".join(parts)
+
+
+@dataclass(frozen=True)
 class _GitRepo:
     root: Path
     relative_path: Path
@@ -789,11 +827,6 @@ def _golden_file_fixture(
     )
     no_write = _golden_no_write(request.config)
     show_stored_computed = _golden_show_stored_computed(request.config)
-    terminal_writer = (
-        request.config.get_terminal_writer()
-        if request.config.pluginmanager.hasplugin("terminalreporter")
-        else None
-    )
 
     @contextmanager
     def mgr(
@@ -805,6 +838,8 @@ def _golden_file_fixture(
         to_file_path = _golden_file_path(
             original_datadir, request.node.name, name, path
         )
+        rendered_context: str | None = None
+        rendered_diff: str | None = None
         try:
             _register_golden_path(request.session, to_file_path, request.node.nodeid)
             repo = _repo_for_path(to_file_path)
@@ -845,15 +880,25 @@ def _golden_file_fixture(
             combined_output = _canonicalize_golden_output(combined_output)
             combined_bytes = combined_output.encode("utf-8")
 
-            def _print_diff(stored: str, computed: str) -> None:
+            def _render_diff(stored: str, computed: str) -> None:
+                nonlocal rendered_context, rendered_diff
                 if show_stored_computed:
-                    print("*" * 20 + " STORED " + "*" * 20)
-                    print(stored)
-                    print("*" * 20 + " COMPUTED " + "*" * 20)
-                    print(computed)
-                    print("*" * 20 + " DIFF " + "*" * 20)
-                diff_string = _format_diff(stored, computed, diff_levels)
-                print(_colorize_diff(diff_string, terminal_writer))
+                    rendered_context = "\n".join(
+                        (
+                            "*" * 20 + " STORED " + "*" * 20,
+                            stored,
+                            "*" * 20 + " COMPUTED " + "*" * 20,
+                            computed,
+                        )
+                    )
+                    rendered_diff = "\n".join(
+                        (
+                            "*" * 20 + " DIFF " + "*" * 20,
+                            _format_diff(stored, computed, diff_levels),
+                        )
+                    )
+                else:
+                    rendered_diff = _format_diff(stored, computed, diff_levels)
 
             baseline_blob = _index_blob(repo)
             if baseline_blob is None:
@@ -863,7 +908,7 @@ def _golden_file_fixture(
                         "golden files must be tracked by git"
                     )
 
-                _print_diff("", combined_output)
+                _render_diff("", combined_output)
                 if no_write:
                     raise GoldenFileError(
                         "Golden file didn't exist in git's index and "
@@ -888,7 +933,7 @@ def _golden_file_fixture(
                 baseline_blob, f"Staged golden file {repo.relative_path}"
             )
             if baseline != combined_output:
-                _print_diff(baseline, combined_output)
+                _render_diff(baseline, combined_output)
                 if no_write:
                     raise GoldenFileError(
                         "Golden file didn't match its staged version: "
@@ -913,6 +958,10 @@ def _golden_file_fixture(
         except GoldenFileError as exc:
             if getattr(exc, "_shiny_golden_path", None) is None:
                 exc._shiny_golden_path = to_file_path  # type: ignore[attr-defined]
+            if rendered_context is not None:
+                exc._shiny_golden_context = rendered_context  # type: ignore[attr-defined]
+            if rendered_diff is not None:
+                exc._shiny_golden_diff = rendered_diff  # type: ignore[attr-defined]
             raise
 
     return mgr
@@ -1033,6 +1082,11 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
         if isinstance(exc, GoldenFileError):
             path = getattr(exc, "_shiny_golden_path", None)
             _mark_golden_failure(report, Path(path) if path is not None else None)
+            report.longrepr = _GoldenFailureRepr(
+                str(exc),
+                context=getattr(exc, "_shiny_golden_context", None),
+                diff=getattr(exc, "_shiny_golden_diff", None),
+            )
 
     output_dir = _failure_output_dir(item.session.config)
     if output_dir is None:
@@ -1048,8 +1102,9 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
         # Create an output directory for failed test dumps if it doesn't exist
         test_path.parent.mkdir(exist_ok=True, parents=True)
 
+        golden_failure = is_golden_failure(report)
         sections = {
-            "TRACEBACK": report.longreprtext,
+            "GOLDEN FILE" if golden_failure else "TRACEBACK": report.longreprtext,
         }
         if report.capstdout:
             sections["STDOUT"] = report.capstdout

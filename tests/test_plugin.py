@@ -838,8 +838,14 @@ def test_golden_failure_has_distinct_status_and_summary(
             "*1 failed, 1 golden mismatch*",
         ]
     )
-    # The golden traceback is still visible, but in its own section.
-    assert "GoldenFileError" in result.stdout.str()
+    # Golden failures show a concise message and diff, not the traceback.
+    output = result.stdout.str()
+    assert "Golden file didn't match its staged version" in output
+    assert "--- STORED" in output
+    assert "-old" in output
+    assert "+new" in output
+    assert "GoldenFileError" not in output
+    assert "golden_file = <function" not in output
 
 
 def test_multiple_golden_failures_are_pluralized(pytester: pytest.Pytester) -> None:
@@ -1122,3 +1128,31 @@ def test_golden_no_write_can_be_enabled_in_ini(pytester: pytest.Pytester) -> Non
     result = pytester.runpytest()
     _assert_golden_failure(result)
     assert golden.read_text() == "old\n"
+
+
+def test_golden_failure_output_file_is_concise(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _stage_golden(pytester, "test_output", "old\n")
+
+    result = pytester.runpytest()
+    _assert_golden_failure(result)
+
+    failure_file = (
+        pytester.path
+        / "tests"
+        / "failure_outputs"
+        / "test_output"
+        / "test_output.md"
+    )
+    contents = failure_file.read_text()
+    assert "GOLDEN FILE" in contents
+    assert "Golden file didn't match its staged version" in contents
+    assert "--- STORED" in contents
+    assert "GoldenFileError" not in contents
+    assert "TRACEBACK" not in contents

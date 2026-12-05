@@ -132,8 +132,11 @@ survives pytest-xdist serialization.
 
 ### Failure output
 
-Mismatches print only the rendered diff by default. To include the full `STORED`
-and `COMPUTED` snapshots before the diff as well, use:
+Mismatches print only the rendered diff by default, preceded by a concise
+golden-file message with the file path and how to stage the update. The exception
+traceback is suppressed because it only points at the golden-file harness rather
+than the code under test. To include the full `STORED` and `COMPUTED` snapshots
+before the diff as well, use:
 
 ```bash
 pytest --golden-show-stored-computed
@@ -302,8 +305,10 @@ stable across machines.
 
 ## Failure output files
 
-When a test fails during the call phase (i.e., raises an exception),
-the plugin writes a Markdown file with the traceback and captured output:
+When an ordinary test fails during the call phase (i.e., raises an exception),
+the plugin writes a Markdown file with the traceback and captured output. Golden
+failures use the same files but contain the concise golden message and diff
+under a `GOLDEN FILE` section instead of a traceback:
 
 ```text
 tests/failure_outputs/<test path>.md
