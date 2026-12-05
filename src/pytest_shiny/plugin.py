@@ -384,6 +384,13 @@ def _golden_no_write(config: pytest.Config) -> bool:
     )
 
 
+def _golden_show_stored_computed(config: pytest.Config) -> bool:
+    return bool(
+        config.getoption("golden_show_stored_computed")
+        or config.getini("shiny_golden_show_stored_computed")
+    )
+
+
 def _golden_status_config(config: pytest.Config) -> _GoldenStatus | None:
     if config.getoption("no_golden_status") or not config.getini(
         "shiny_golden_status"
@@ -664,6 +671,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Compare against the staged golden file without writing the worktree",
     )
     group.addoption(
+        "--golden-show-stored-computed",
+        action="store_true",
+        default=False,
+        help="Also print the full STORED and COMPUTED outputs before the diff",
+    )
+    group.addoption(
         "--no-golden-status",
         action="store_true",
         default=False,
@@ -702,6 +715,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addini(
         "shiny_golden_no_write",
         "Do not write worktree golden files; only compare against the staged version.",
+        type="bool",
+        default=False,
+    )
+    parser.addini(
+        "shiny_golden_show_stored_computed",
+        "Also print the full STORED and COMPUTED outputs before the diff.",
         type="bool",
         default=False,
     )
@@ -769,6 +788,7 @@ def _golden_file_fixture(
         "--regen-golden"
     )
     no_write = _golden_no_write(request.config)
+    show_stored_computed = _golden_show_stored_computed(request.config)
     terminal_writer = (
         request.config.get_terminal_writer()
         if request.config.pluginmanager.hasplugin("terminalreporter")
@@ -826,11 +846,12 @@ def _golden_file_fixture(
             combined_bytes = combined_output.encode("utf-8")
 
             def _print_diff(stored: str, computed: str) -> None:
-                print("*" * 20 + " STORED " + "*" * 20)
-                print(stored)
-                print("*" * 20 + " COMPUTED " + "*" * 20)
-                print(computed)
-                print("*" * 20 + " DIFF " + "*" * 20)
+                if show_stored_computed:
+                    print("*" * 20 + " STORED " + "*" * 20)
+                    print(stored)
+                    print("*" * 20 + " COMPUTED " + "*" * 20)
+                    print(computed)
+                    print("*" * 20 + " DIFF " + "*" * 20)
                 diff_string = _format_diff(stored, computed, diff_levels)
                 print(_colorize_diff(diff_string, terminal_writer))
 

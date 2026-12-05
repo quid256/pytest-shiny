@@ -143,18 +143,71 @@ def test_mismatch_fails_updates_worktree_and_shows_diff(
     result.stdout.fnmatch_lines(
         [
             "*didn't match its staged version*",
-            "*STORED*",
-            "*old*",
-            "*COMPUTED*",
-            "*new*",
-            "*-old*",
-            "*+new*",
+            "--- STORED",
+            "+++ COMPUTED",
+            "-old",
+            "+new",
         ]
     )
+    output = result.stdout.str()
+    assert "******************** STORED ********************" not in output
+    assert "******************** COMPUTED ********************" not in output
 
     # The generated output is written even though the test failed.
     assert golden.read_text() == "new\n"
     assert _staged_contents(pytester, golden) == "old\n"
+
+
+def test_full_stored_and_computed_output_can_be_enabled(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _stage_golden(pytester, "test_output", "old\n")
+
+    result = pytester.runpytest("--golden-show-stored-computed")
+    _assert_golden_failure(result)
+    result.stdout.fnmatch_lines(
+        [
+            "******************** STORED ********************",
+            "old",
+            "******************** COMPUTED ********************",
+            "new",
+            "******************** DIFF ********************",
+            "-old",
+            "+new",
+        ]
+    )
+
+
+def test_full_stored_and_computed_output_can_be_enabled_in_ini(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makeini(
+        """
+        [pytest]
+        shiny_golden_show_stored_computed = true
+        """
+    )
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _stage_golden(pytester, "test_output", "old\n")
+
+    result = pytester.runpytest()
+    _assert_golden_failure(result)
+    output = result.stdout.str()
+    assert "******************** STORED ********************" in output
+    assert "******************** COMPUTED ********************" in output
 
 
 def test_changed_output_can_be_staged_with_flag(pytester: pytest.Pytester) -> None:

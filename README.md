@@ -130,6 +130,19 @@ The report also carries `pytest-shiny.golden-failure` and, when available,
 `pytest-shiny.golden-file` entries in `report.user_properties`, so the metadata
 survives pytest-xdist serialization.
 
+### Failure output
+
+Mismatches print only the rendered diff by default. To include the full `STORED`
+and `COMPUTED` snapshots before the diff as well, use:
+
+```bash
+pytest --golden-show-stored-computed
+```
+
+This can also be enabled with `shiny_golden_show_stored_computed = true` in the
+pytest ini options. It affects both terminal output and the Markdown failure
+output files.
+
 ### Custom diff alignment
 
 By default, golden files are compared with a normal line-based diff. If your
