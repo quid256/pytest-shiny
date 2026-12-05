@@ -47,6 +47,9 @@ _DEFAULT_GOLDEN_STATUS_WORD = "GOLDEN"
 _DEFAULT_GOLDEN_STATUS_COLOR = "yellow"
 _GOLDEN_FAILURE_PROPERTY = "pytest-shiny.golden-failure"
 _GOLDEN_FILE_PROPERTY = "pytest-shiny.golden-file"
+_GOLDEN_MESSAGE_PROPERTY = "pytest-shiny.golden-message"
+_GOLDEN_CONTEXT_PROPERTY = "pytest-shiny.golden-context"
+_GOLDEN_DIFF_PROPERTY = "pytest-shiny.golden-diff"
 _GLOBAL_FLAGS_RE = re.compile(r"^\(\?[aiLmsux]+\)")
 _UNKEYED = object()
 _TERMINAL_COLORS = frozenset(
@@ -373,15 +376,42 @@ def _register_golden_path(session: pytest.Session, path: Path, nodeid: str) -> N
     registry[key] = nodeid
 
 
-def _mark_golden_failure(report: pytest.TestReport, path: Path | None) -> None:
+def _mark_golden_failure(
+    report: pytest.TestReport, path: Path | None, failure_repr: _GoldenFailureRepr
+) -> None:
     """Attach machine-readable metadata to a golden-file failure report."""
     report._pytest_shiny_golden_failure = True  # type: ignore[attr-defined]
     report._shiny_golden_failure = True  # type: ignore[attr-defined]
     report.user_properties.append((_GOLDEN_FAILURE_PROPERTY, True))
+    report.user_properties.append((_GOLDEN_MESSAGE_PROPERTY, failure_repr.message))
+    if failure_repr.context is not None:
+        report.user_properties.append(
+            (_GOLDEN_CONTEXT_PROPERTY, failure_repr.context)
+        )
+    if failure_repr.diff is not None:
+        report.user_properties.append((_GOLDEN_DIFF_PROPERTY, failure_repr.diff))
     if path is not None:
         report._pytest_shiny_golden_path = path  # type: ignore[attr-defined]
         report._shiny_golden_path = path  # type: ignore[attr-defined]
         report.user_properties.append((_GOLDEN_FILE_PROPERTY, os.fspath(path)))
+
+
+def _golden_failure_repr_from_report(
+    report: pytest.TestReport,
+) -> _GoldenFailureRepr | None:
+    """Reconstruct a golden failure repr from serialized report metadata."""
+    if isinstance(report.longrepr, _GoldenFailureRepr):
+        return report.longrepr
+
+    properties = dict(getattr(report, "user_properties", ()))
+    message = properties.get(_GOLDEN_MESSAGE_PROPERTY)
+    if message is None:
+        return None
+    return _GoldenFailureRepr(
+        str(message),
+        context=properties.get(_GOLDEN_CONTEXT_PROPERTY),
+        diff=properties.get(_GOLDEN_DIFF_PROPERTY),
+    )
 
 
 def is_golden_failure(report: pytest.TestReport) -> bool:
@@ -1081,12 +1111,17 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
         exc = excinfo.value if excinfo is not None else None
         if isinstance(exc, GoldenFileError):
             path = getattr(exc, "_shiny_golden_path", None)
-            _mark_golden_failure(report, Path(path) if path is not None else None)
-            report.longrepr = _GoldenFailureRepr(
+            failure_repr = _GoldenFailureRepr(
                 str(exc),
                 context=getattr(exc, "_shiny_golden_context", None),
                 diff=getattr(exc, "_shiny_golden_diff", None),
             )
+            _mark_golden_failure(
+                report,
+                Path(path) if path is not None else None,
+                failure_repr,
+            )
+            report.longrepr = failure_repr
 
     output_dir = _failure_output_dir(item.session.config)
     if output_dir is None:
@@ -1120,6 +1155,16 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
     else:
         if test_path.is_file():
             test_path.unlink()
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Restore the colored golden failure repr after xdist serialization."""
+    if not is_golden_failure(report):
+        return
+    failure_repr = _golden_failure_repr_from_report(report)
+    if failure_repr is not None:
+        report.longrepr = failure_repr
 
 
 @pytest.hookimpl(tryfirst=True)

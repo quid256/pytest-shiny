@@ -127,8 +127,10 @@ def pytest_runtest_logreport(report):
 ```
 
 The report also carries `pytest-shiny.golden-failure` and, when available,
-`pytest-shiny.golden-file` entries in `report.user_properties`, so the metadata
-survives pytest-xdist serialization.
+`pytest-shiny.golden-file`, `pytest-shiny.golden-message`,
+`pytest-shiny.golden-context`, and `pytest-shiny.golden-diff` entries in
+`report.user_properties`. This metadata survives pytest-xdist serialization and
+is used to recreate the colored diff on the controller process.
 
 ### Failure output
 

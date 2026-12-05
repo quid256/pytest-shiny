@@ -1156,3 +1156,35 @@ def test_golden_failure_output_file_is_concise(pytester: pytest.Pytester) -> Non
     assert "--- STORED" in contents
     assert "GoldenFileError" not in contents
     assert "TRACEBACK" not in contents
+
+
+def test_golden_diff_colors_survive_report_serialization(
+    pytester: pytest.Pytester,
+) -> None:
+    # Simulate what pytest-xdist does: the controller receives a plain string
+    # longrepr instead of the report object created on the worker.
+    pytester.makeconftest(
+        """
+        import pytest
+
+        @pytest.hookimpl(tryfirst=True)
+        def pytest_runtest_logreport(report):
+            if report.when == "call" and report.failed:
+                report.longrepr = str(report.longrepr)
+        """
+    )
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _stage_golden(pytester, "test_output", "old\n")
+
+    result = pytester.runpytest("--color=yes")
+    _assert_golden_failure(result)
+
+    output = result.stdout.str()
+    assert "\x1b[31m-old\x1b[0m" in output
+    assert "\x1b[32m+new\x1b[0m" in output
