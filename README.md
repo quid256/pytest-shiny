@@ -63,6 +63,73 @@ def test_report(golden_file):
 
 This uses `test_report-summary.txt` and `test_report-details.txt`.
 
+Use `path=` when the derived name is not the layout you want. Relative paths
+are resolved against the test module's datadir:
+
+```python
+def test_compiler_pipeline(program, stage, golden_file):
+    with golden_file(path=f"{program.name}/{stage.name}.txt"):
+        compile_and_print(program, stage)
+```
+
+This writes `tests/test_compiler_pipeline/<program>/<stage>.txt` instead of a
+flat `test_compiler_pipeline[<params>].txt` file. Absolute paths are also
+accepted, but must still be inside the git work tree. `name=` and `path=` are
+mutually exclusive. The same `path=` argument is available on the marker and
+decorator:
+
+```python
+@pytest.mark.golden_file(path="group/case.txt")
+def test_case():
+    ...
+```
+
+### Golden failure status
+
+Golden mismatches are reported with their own `G`/yellow progress status and a
+separate summary section instead of an ordinary red `F`. This makes it easy to
+tell "only golden files need restaging" apart from "the code is broken" when
+both kinds of failure are present:
+
+```text
+FG
+...
+=========================== golden mismatch ============================
+GOLDEN tests/test_report.py::test_report: tests/test_report/test_report.txt
+...
+=========================== short test summary info ============================
+FAILED tests/test_other.py::test_other
+1 failed, 1 golden mismatch in 0.06s
+```
+
+The status is configurable from the command line or `pyproject.toml`. The
+category is a singular noun; the plugin pluralizes it in the final summary.
+
+| Command line | Ini option | Default |
+| --- | --- | --- |
+| `--golden-status-letter` | `shiny_golden_status_letter` | `G` |
+| `--golden-status-category` | `shiny_golden_status_category` | `golden mismatch` |
+| `--golden-status-word` | `shiny_golden_status_word` | `GOLDEN` |
+| `--golden-status-color` | `shiny_golden_status_color` | `yellow` |
+| `--no-golden-status` | `shiny_golden_status = false` | enabled |
+
+Set the color to `none` to keep the status but disable its markup.
+
+Downstream plugins can detect golden failures without parsing tracebacks:
+
+```python
+from pytest_shiny import is_golden_failure
+
+
+def pytest_runtest_logreport(report):
+    if is_golden_failure(report):
+        ...
+```
+
+The report also carries `pytest-shiny.golden-failure` and, when available,
+`pytest-shiny.golden-file` entries in `report.user_properties`, so the metadata
+survives pytest-xdist serialization.
+
 ### Custom diff alignment
 
 By default, golden files are compared with a normal line-based diff. If your
@@ -157,9 +224,9 @@ in the same test; the marker already wraps the entire test body.
 
 ### Updating golden files
 
-A successful test run always writes the captured output to the golden file. The
-test fails if that differs from the staged version. Accept the change by staging
-the file:
+By default, a successful test run writes the captured output to the golden
+file. The test fails if that differs from the staged version. Accept the change
+by staging the file:
 
 ```bash
 git add tests/test_report/test_report.txt
@@ -175,6 +242,22 @@ The test still fails for that run (so you notice the change), but the file is
 written and staged. Run pytest again to confirm it passes.
 
 `--regen-golden` is kept as a deprecated alias for `--stage-golden`.
+
+### Compare without writing
+
+By default, a mismatch updates the worktree file as well as failing the test. To
+compare against the staged version without touching the worktree, use:
+
+```bash
+pytest --golden-no-write
+```
+
+In this mode, mismatches still print the diff and fail, missing golden files are
+not created, and a worktree file that happens to match the staged version is
+left as-is. This is useful in CI and while iterating, when you want to inspect
+failures before deliberately regenerating files. It can also be enabled with
+`shiny_golden_no_write = true` in the pytest ini options. `--golden-no-write`
+cannot be combined with `--stage-golden` or `--regen-golden`.
 
 ### stdout and stderr
 
@@ -213,8 +296,11 @@ the plugin writes a Markdown file with the traceback and captured output:
 tests/failure_outputs/<test path>.md
 ```
 
-These files are removed automatically when the test stops failing, and empty
-directories are cleaned up at the end of the session.
+These files are removed automatically when the test stops failing. At session
+end, files that do not correspond to a test collected in that session are also
+removed, so deleting or renaming a test does not leave its failure output behind.
+Cleanup is skipped when collection fails, and is left to the controller process
+under pytest-xdist. Empty directories are cleaned up as well.
 
 The location can be changed with the `shiny_failure_output_dir` ini option.
 It is a normal pytest ini option, so it can be set in `pyproject.toml`:

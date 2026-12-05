@@ -41,12 +41,42 @@ if TYPE_CHECKING:
 
 _DEFAULT_TERMINAL_WIDTH = "500"
 _DEFAULT_FAILURE_OUTPUT_DIR = "tests/failure_outputs"
+_DEFAULT_GOLDEN_STATUS_LETTER = "G"
+_DEFAULT_GOLDEN_STATUS_CATEGORY = "golden mismatch"
+_DEFAULT_GOLDEN_STATUS_WORD = "GOLDEN"
+_DEFAULT_GOLDEN_STATUS_COLOR = "yellow"
+_GOLDEN_FAILURE_PROPERTY = "pytest-shiny.golden-failure"
+_GOLDEN_FILE_PROPERTY = "pytest-shiny.golden-file"
 _GLOBAL_FLAGS_RE = re.compile(r"^\(\?[aiLmsux]+\)")
 _UNKEYED = object()
+_TERMINAL_COLORS = frozenset(
+    {
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "purple",
+        "cyan",
+        "white",
+        "bold",
+        "lightgray",
+        "darkgray",
+        "underline",
+    }
+)
 
 
 class GoldenFileError(Exception):
     """Raised when a golden file is missing or does not match."""
+
+
+@dataclass(frozen=True)
+class _GoldenStatus:
+    category: str
+    letter: str
+    word: str
+    color: str | None
 
 
 @dataclass(frozen=True)
@@ -271,7 +301,20 @@ def _canonicalize_golden_output(text: str) -> str:
     return text.rstrip("\n") + "\n"
 
 
-def _golden_file_path(datadir: Path, node_name: str, name: str | None) -> Path:
+def _golden_file_path(
+    datadir: Path,
+    node_name: str,
+    name: str | None,
+    path: str | os.PathLike[str] | None = None,
+) -> Path:
+    if path is not None:
+        if name is not None:
+            raise TypeError("golden_file() accepts either name= or path=, not both")
+        explicit_path = Path(path)
+        if explicit_path.is_absolute():
+            return explicit_path
+        return datadir / explicit_path
+
     suffix = f"-{name}" if name else ""
     return datadir / f"{node_name}{suffix}.txt"
 
@@ -290,6 +333,114 @@ def _register_golden_path(session: pytest.Session, path: Path, nodeid: str) -> N
             f"{previous!r} and {nodeid!r}"
         )
     registry[key] = nodeid
+
+
+def _mark_golden_failure(report: pytest.TestReport, path: Path | None) -> None:
+    """Attach machine-readable metadata to a golden-file failure report."""
+    report._pytest_shiny_golden_failure = True  # type: ignore[attr-defined]
+    report._shiny_golden_failure = True  # type: ignore[attr-defined]
+    report.user_properties.append((_GOLDEN_FAILURE_PROPERTY, True))
+    if path is not None:
+        report._pytest_shiny_golden_path = path  # type: ignore[attr-defined]
+        report._shiny_golden_path = path  # type: ignore[attr-defined]
+        report.user_properties.append((_GOLDEN_FILE_PROPERTY, os.fspath(path)))
+
+
+def is_golden_failure(report: pytest.TestReport) -> bool:
+    """Return whether *report* is a golden-file failure raised by this plugin.
+
+    The flag is carried in ``report.user_properties`` so it survives
+    serialization under pytest-xdist.  ``report`` may also be any object with
+    similar attributes; reports that are not golden failures return ``False``.
+    """
+    if getattr(report, "_pytest_shiny_golden_failure", False) or getattr(
+        report, "_shiny_golden_failure", False
+    ):
+        return True
+
+    for name, value in getattr(report, "user_properties", ()):
+        if name == _GOLDEN_FAILURE_PROPERTY:
+            return value is True or str(value).lower() in {"1", "true", "yes"}
+    return False
+
+
+def _golden_path_from_report(report: pytest.TestReport) -> str | None:
+    path = getattr(report, "_pytest_shiny_golden_path", None) or getattr(
+        report, "_shiny_golden_path", None
+    )
+    if path is not None:
+        return os.fspath(path)
+
+    for name, value in getattr(report, "user_properties", ()):
+        if name == _GOLDEN_FILE_PROPERTY:
+            return str(value)
+    return None
+
+
+def _golden_no_write(config: pytest.Config) -> bool:
+    return bool(
+        config.getoption("golden_no_write")
+        or config.getini("shiny_golden_no_write")
+    )
+
+
+def _golden_status_config(config: pytest.Config) -> _GoldenStatus | None:
+    if config.getoption("no_golden_status") or not config.getini(
+        "shiny_golden_status"
+    ):
+        return None
+
+    def value(option: str, ini: str, default: str) -> str:
+        return config.getoption(option) or config.getini(ini) or default
+
+    category = value(
+        "golden_status_category",
+        "shiny_golden_status_category",
+        _DEFAULT_GOLDEN_STATUS_CATEGORY,
+    )
+    letter = value(
+        "golden_status_letter",
+        "shiny_golden_status_letter",
+        _DEFAULT_GOLDEN_STATUS_LETTER,
+    )
+    word = value(
+        "golden_status_word",
+        "shiny_golden_status_word",
+        _DEFAULT_GOLDEN_STATUS_WORD,
+    )
+    color = value(
+        "golden_status_color",
+        "shiny_golden_status_color",
+        _DEFAULT_GOLDEN_STATUS_COLOR,
+    ).lower()
+    if color in {"none", "off"}:
+        color = None
+    if color is not None and color not in _TERMINAL_COLORS:
+        raise pytest.UsageError(
+            f"Unknown golden status color {color!r}; choose one of: "
+            f"{', '.join(sorted(_TERMINAL_COLORS))}, or 'none'"
+        )
+
+    if not category or not letter or not word:
+        return None
+    return _GoldenStatus(category=category, letter=letter, word=word, color=color)
+
+
+def _golden_markup(status: _GoldenStatus, *, bold: bool = False) -> dict[str, bool]:
+    markup = {"bold": True} if bold else {}
+    if status.color is not None:
+        markup[status.color] = True
+    return markup
+
+
+def _pluralize_category(count: int, noun: str) -> str:
+    if count == 1:
+        return noun
+    if noun.endswith(("s", "x", "z", "ch", "sh")):
+        return f"{noun}es"
+    if len(noun) > 1 and noun.endswith("y") and noun[-2] not in "aeiou":
+        return f"{noun[:-1]}ies"
+    return f"{noun}s"
 
 
 def _anchor_pattern(pattern: str) -> str:
@@ -445,12 +596,14 @@ def golden_file(
     func=None,
     *,
     name: str | None = None,
+    path: str | os.PathLike[str] | None = None,
     diff_levels: Sequence[str] | None = None,
 ):
     """Decorator form of ``@pytest.mark.golden_file``.
 
     Can be used as ``@golden_file``, ``@golden_file()``,
-    ``@golden_file("part-two")``, or ``@golden_file(name="part-two")``.
+    ``@golden_file("part-two")``, ``@golden_file(name="part-two")``, or
+    ``@golden_file(path="group/case.txt")``.
 
     ``diff_levels`` is an optional ordered list of regexes used to align
     structured output before diffing. Each regex is matched at the start of a
@@ -458,13 +611,19 @@ def golden_file(
     alignment key.
     """
     if callable(func):
-        return pytest.mark.golden_file(name=name, diff_levels=diff_levels)(func)
+        return pytest.mark.golden_file(
+            name=name, path=path, diff_levels=diff_levels
+        )(func)
 
     if func is not None:
+        if name is not None or path is not None:
+            raise TypeError("golden_file() accepts either name= or path=, not both")
         name = func
 
     def decorate(f):
-        return pytest.mark.golden_file(name=name, diff_levels=diff_levels)(f)
+        return pytest.mark.golden_file(
+            name=name, path=path, diff_levels=diff_levels
+        )(f)
 
     return decorate
 
@@ -472,9 +631,16 @@ def golden_file(
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
-        "golden_file(name=None, diff_levels=None): capture stdout/stderr for the "
-        "whole test and compare it with a golden file",
+        "golden_file(name=None, path=None, diff_levels=None): capture "
+        "stdout/stderr for the whole test and compare it with a golden file",
     )
+    if _golden_no_write(config) and (
+        config.getoption("--stage-golden") or config.getoption("--regen-golden")
+    ):
+        raise pytest.UsageError(
+            "--golden-no-write cannot be combined with --stage-golden/--regen-golden"
+        )
+    _golden_status_config(config)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -491,11 +657,79 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
         help="Deprecated alias for --stage-golden",
     )
+    group.addoption(
+        "--golden-no-write",
+        action="store_true",
+        default=False,
+        help="Compare against the staged golden file without writing the worktree",
+    )
+    group.addoption(
+        "--no-golden-status",
+        action="store_true",
+        default=False,
+        help="Report golden failures as ordinary test failures",
+    )
+    group.addoption(
+        "--golden-status-letter",
+        default=None,
+        metavar="LETTER",
+        help="Progress letter for golden failures (default: G)",
+    )
+    group.addoption(
+        "--golden-status-category",
+        default=None,
+        metavar="CATEGORY",
+        help="Singular summary category for golden failures",
+    )
+    group.addoption(
+        "--golden-status-word",
+        default=None,
+        metavar="WORD",
+        help="Verbose status word for golden failures (default: GOLDEN)",
+    )
+    group.addoption(
+        "--golden-status-color",
+        default=None,
+        metavar="COLOR",
+        help="Terminal color for golden failures (default: yellow; use 'none' to disable)",
+    )
     parser.addini(
         "shiny_failure_output_dir",
         "Directory (relative to the pytest root) where failed-test output is written. "
         "Set to an empty string to disable failure output files.",
         default=_DEFAULT_FAILURE_OUTPUT_DIR,
+    )
+    parser.addini(
+        "shiny_golden_no_write",
+        "Do not write worktree golden files; only compare against the staged version.",
+        type="bool",
+        default=False,
+    )
+    parser.addini(
+        "shiny_golden_status",
+        "Give golden-file failures their own progress status and summary category.",
+        type="bool",
+        default=True,
+    )
+    parser.addini(
+        "shiny_golden_status_letter",
+        "Progress letter for golden-file failures (default: G).",
+        default=_DEFAULT_GOLDEN_STATUS_LETTER,
+    )
+    parser.addini(
+        "shiny_golden_status_category",
+        "Singular summary category for golden-file failures.",
+        default=_DEFAULT_GOLDEN_STATUS_CATEGORY,
+    )
+    parser.addini(
+        "shiny_golden_status_word",
+        "Verbose status word for golden-file failures.",
+        default=_DEFAULT_GOLDEN_STATUS_WORD,
+    )
+    parser.addini(
+        "shiny_golden_status_color",
+        "Terminal color for golden-file failures (default: yellow; 'none' disables).",
+        default=_DEFAULT_GOLDEN_STATUS_COLOR,
     )
 
 
@@ -526,10 +760,15 @@ def _golden_file_fixture(
     ``<test_name>-part-two.txt``.
 
     ``diff_levels`` can be passed to customize how the diff is aligned.
+
+    Pass ``path=`` to override the derived golden path.  Relative paths are
+    resolved against the test module's datadir; absolute paths are used as-is
+    and must still be inside the git work tree.
     """
     stage = request.config.getoption("--stage-golden") or request.config.getoption(
         "--regen-golden"
     )
+    no_write = _golden_no_write(request.config)
     terminal_writer = (
         request.config.get_terminal_writer()
         if request.config.pluginmanager.hasplugin("terminalreporter")
@@ -538,123 +777,162 @@ def _golden_file_fixture(
 
     @contextmanager
     def mgr(
-        name: str | None = None, *, diff_levels: Sequence[str] | None = None
+        name: str | None = None,
+        *,
+        path: str | os.PathLike[str] | None = None,
+        diff_levels: Sequence[str] | None = None,
     ) -> Iterator[None]:
-        to_file_path = _golden_file_path(original_datadir, request.node.name, name)
-        _register_golden_path(request.session, to_file_path, request.node.nodeid)
-        repo = _repo_for_path(to_file_path)
-
-        out_buffer = StringIO()
-        err_buffer = StringIO()
-
-        _DNE = object()
-
-        cur_cols = os.environ.get("COLUMNS", _DNE)
-        os.environ["COLUMNS"] = _DEFAULT_TERMINAL_WIDTH
-        try:
-            with (
-                contextlib.redirect_stdout(out_buffer),
-                contextlib.redirect_stderr(err_buffer),
-            ):
-                yield
-        except BaseException:
-            print(">>>> FAILED WHILE ATTEMPTING TO GET STDOUT FOR GOLDEN FILE TEST")
-            print("STDOUT:")
-            print(out_buffer.getvalue())
-            print("STDERR:")
-            print(err_buffer.getvalue())
-            print("<<<<")
-            raise
-        finally:
-            if cur_cols is _DNE:
-                del os.environ["COLUMNS"]
-            else:
-                os.environ["COLUMNS"] = cur_cols  # type: ignore[assignment]
-
-        out = out_buffer.getvalue()
-        err = err_buffer.getvalue()
-        if not err.strip():
-            combined_output = out
-        else:
-            combined_output = f"STDOUT:\n{out}\n\nSTDERR:\n{err}"
-        combined_output = _canonicalize_golden_output(combined_output)
-        combined_bytes = combined_output.encode("utf-8")
-
-        def _print_diff(stored: str, computed: str) -> None:
-            print("*" * 20 + " STORED " + "*" * 20)
-            print(stored)
-            print("*" * 20 + " COMPUTED " + "*" * 20)
-            print(computed)
-            print("*" * 20 + " DIFF " + "*" * 20)
-            diff_string = _format_diff(stored, computed, diff_levels)
-            print(_colorize_diff(diff_string, terminal_writer))
-
-        baseline_blob = _index_blob(repo)
-        if baseline_blob is None:
-            if _is_gitignored(repo):
-                raise GoldenFileError(
-                    f"Golden file {to_file_path} is ignored by git; "
-                    "golden files must be tracked by git"
-                )
-
-            _print_diff("", combined_output)
-            _write_golden_file(to_file_path, combined_bytes)
-            if stage:
-                _stage_golden_file(repo)
-                raise GoldenFileError(
-                    "Golden file didn't exist in git's index; generated and "
-                    f"staged it (it is not tracked by git): {to_file_path}"
-                )
-            raise GoldenFileError(
-                "Golden file didn't exist in git's index; generated it "
-                f"(it is not tracked by git): {to_file_path}. "
-                f"Stage it with: git add {to_file_path}"
-            )
-
-        baseline = _decode_golden(
-            baseline_blob, f"Staged golden file {repo.relative_path}"
+        to_file_path = _golden_file_path(
+            original_datadir, request.node.name, name, path
         )
-        if baseline != combined_output:
-            _print_diff(baseline, combined_output)
-            _write_golden_file(to_file_path, combined_bytes)
-            if stage:
-                _stage_golden_file(repo)
-                raise GoldenFileError(
-                    "Golden file didn't match its staged version. Updated golden "
-                    f"file and staged the new version: {to_file_path}"
-                )
-            raise GoldenFileError(
-                f"Golden file didn't match its staged version: {to_file_path}. "
-                f"Stage it with: git add {to_file_path}"
-            )
+        try:
+            _register_golden_path(request.session, to_file_path, request.node.nodeid)
+            repo = _repo_for_path(to_file_path)
 
-        _write_golden_file(to_file_path, combined_bytes)
+            out_buffer = StringIO()
+            err_buffer = StringIO()
+
+            _DNE = object()
+
+            cur_cols = os.environ.get("COLUMNS", _DNE)
+            os.environ["COLUMNS"] = _DEFAULT_TERMINAL_WIDTH
+            try:
+                with (
+                    contextlib.redirect_stdout(out_buffer),
+                    contextlib.redirect_stderr(err_buffer),
+                ):
+                    yield
+            except BaseException:
+                print(">>>> FAILED WHILE ATTEMPTING TO GET STDOUT FOR GOLDEN FILE TEST")
+                print("STDOUT:")
+                print(out_buffer.getvalue())
+                print("STDERR:")
+                print(err_buffer.getvalue())
+                print("<<<<")
+                raise
+            finally:
+                if cur_cols is _DNE:
+                    del os.environ["COLUMNS"]
+                else:
+                    os.environ["COLUMNS"] = cur_cols  # type: ignore[assignment]
+
+            out = out_buffer.getvalue()
+            err = err_buffer.getvalue()
+            if not err.strip():
+                combined_output = out
+            else:
+                combined_output = f"STDOUT:\n{out}\n\nSTDERR:\n{err}"
+            combined_output = _canonicalize_golden_output(combined_output)
+            combined_bytes = combined_output.encode("utf-8")
+
+            def _print_diff(stored: str, computed: str) -> None:
+                print("*" * 20 + " STORED " + "*" * 20)
+                print(stored)
+                print("*" * 20 + " COMPUTED " + "*" * 20)
+                print(computed)
+                print("*" * 20 + " DIFF " + "*" * 20)
+                diff_string = _format_diff(stored, computed, diff_levels)
+                print(_colorize_diff(diff_string, terminal_writer))
+
+            baseline_blob = _index_blob(repo)
+            if baseline_blob is None:
+                if _is_gitignored(repo):
+                    raise GoldenFileError(
+                        f"Golden file {to_file_path} is ignored by git; "
+                        "golden files must be tracked by git"
+                    )
+
+                _print_diff("", combined_output)
+                if no_write:
+                    raise GoldenFileError(
+                        "Golden file didn't exist in git's index and "
+                        "--golden-no-write is set; it was not generated: "
+                        f"{to_file_path}. Run without --golden-no-write to create it."
+                    )
+
+                _write_golden_file(to_file_path, combined_bytes)
+                if stage:
+                    _stage_golden_file(repo)
+                    raise GoldenFileError(
+                        "Golden file didn't exist in git's index; generated and "
+                        f"staged it (it is not tracked by git): {to_file_path}"
+                    )
+                raise GoldenFileError(
+                    "Golden file didn't exist in git's index; generated it "
+                    f"(it is not tracked by git): {to_file_path}. "
+                    f"Stage it with: git add {to_file_path}"
+                )
+
+            baseline = _decode_golden(
+                baseline_blob, f"Staged golden file {repo.relative_path}"
+            )
+            if baseline != combined_output:
+                _print_diff(baseline, combined_output)
+                if no_write:
+                    raise GoldenFileError(
+                        "Golden file didn't match its staged version: "
+                        f"{to_file_path}. --golden-no-write is set, so the "
+                        "worktree file was left unchanged."
+                    )
+
+                _write_golden_file(to_file_path, combined_bytes)
+                if stage:
+                    _stage_golden_file(repo)
+                    raise GoldenFileError(
+                        "Golden file didn't match its staged version. Updated golden "
+                        f"file and staged the new version: {to_file_path}"
+                    )
+                raise GoldenFileError(
+                    f"Golden file didn't match its staged version: {to_file_path}. "
+                    f"Stage it with: git add {to_file_path}"
+                )
+
+            if not no_write:
+                _write_golden_file(to_file_path, combined_bytes)
+        except GoldenFileError as exc:
+            if getattr(exc, "_shiny_golden_path", None) is None:
+                exc._shiny_golden_path = to_file_path  # type: ignore[attr-defined]
+            raise
 
     return mgr
 
 
 def _golden_file_marker_options(
     marker: Any,
-) -> tuple[str | None, Sequence[str] | None]:
+) -> tuple[str | None, str | os.PathLike[str] | None, Sequence[str] | None]:
     if marker is None:
-        return None, None
+        return None, None, None
     name = marker.args[0] if marker.args else marker.kwargs.get("name")
-    return name, marker.kwargs.get("diff_levels")
+    path = marker.kwargs.get("path")
+    if name is not None and path is not None:
+        raise pytest.UsageError(
+            "golden_file marker accepts either name= or path=, not both"
+        )
+    return name, path, marker.kwargs.get("diff_levels")
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(
     session: pytest.Session, config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    """Reserve golden file paths for marked tests before any test runs."""
+    """Reserve golden file paths and failure outputs before any test runs."""
+    expected_failure_paths: set[Path] | None = getattr(
+        session, "_shiny_expected_failure_paths", None
+    )
+    if expected_failure_paths is None:
+        expected_failure_paths = set()
+        session._shiny_expected_failure_paths = expected_failure_paths  # type: ignore[attr-defined]
+
     for item in items:
+        expected_failure_paths.add(_failure_output_relpath(item.nodeid))
         marker = item.get_closest_marker("golden_file")
         if marker is None:
             continue
 
-        name, _diff_levels = _golden_file_marker_options(marker)
+        name, path, _diff_levels = _golden_file_marker_options(marker)
         item_path = getattr(item, "path", None) or item.fspath
         original_datadir = Path(item_path).with_suffix("")
-        golden_path = _golden_file_path(original_datadir, item.name, name)
+        golden_path = _golden_file_path(original_datadir, item.name, name, path)
         try:
             _register_golden_path(session, golden_path, item.nodeid)
         except GoldenFileError as exc:
@@ -679,8 +957,8 @@ def pytest_runtest_call(item: pytest.Item):
         return (yield)
 
     golden_file_fixture = item.funcargs["golden_file"]
-    name, diff_levels = _golden_file_marker_options(marker)
-    with golden_file_fixture(name, diff_levels=diff_levels):
+    name, path, diff_levels = _golden_file_marker_options(marker)
+    with golden_file_fixture(name, path=path, diff_levels=diff_levels):
         return (yield)
 
 
@@ -706,11 +984,34 @@ def _failure_output_dir(config: pytest.Config) -> Path | None:
     return path
 
 
+def _failure_output_relpath(nodeid: str) -> Path:
+    return Path(
+        (
+            nodeid.replace("::", "/").replace(":", "_").replace(".py", "") + ".md"
+        ).removeprefix("tests/")
+    )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector):
+    report = yield
+    if report is not None and report.failed:
+        collector.session._shiny_collection_failed = True  # type: ignore[attr-defined]
+    return report
+
+
 @pytest.hookimpl(tryfirst=True, hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
     # Execute the default hook to get the test report object
     outcome = yield
     report: pytest.TestReport = outcome.get_result()
+
+    if report.when == "call" and report.failed:
+        excinfo = getattr(call, "excinfo", None)
+        exc = excinfo.value if excinfo is not None else None
+        if isinstance(exc, GoldenFileError):
+            path = getattr(exc, "_shiny_golden_path", None)
+            _mark_golden_failure(report, Path(path) if path is not None else None)
 
     output_dir = _failure_output_dir(item.session.config)
     if output_dir is None:
@@ -720,11 +1021,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
     if report.when != "call":
         return
 
-    # Sanitize the test name to use as a valid filename
-    safe_nodeid: str = (
-        item.nodeid.replace("::", "/").replace(":", "_").replace(".py", "") + ".md"
-    ).removeprefix("tests/")
-    test_path = output_dir / safe_nodeid
+    test_path = output_dir / _failure_output_relpath(item.nodeid)
 
     if report.failed:
         # Create an output directory for failed test dumps if it doesn't exist
@@ -749,10 +1046,87 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]):
             test_path.unlink()
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_report_teststatus(
+    report: pytest.TestReport, config: pytest.Config
+) -> tuple[str, str, tuple[str, dict[str, bool]]] | None:
+    """Report golden-file failures with their own progress status."""
+    if not is_golden_failure(report):
+        return None
+
+    status = _golden_status_config(config)
+    if status is None:
+        return None
+    return status.category, status.letter, (
+        status.word,
+        _golden_markup(status),
+    )
+
+
+def pytest_terminal_summary(
+    terminalreporter: pytest.TerminalReporter,
+    exitstatus: int,
+    config: pytest.Config,
+) -> None:
+    """List golden failures separately and render their tracebacks."""
+    status = _golden_status_config(config)
+    if status is None or getattr(terminalreporter, "no_summary", False):
+        return
+
+    reports = terminalreporter.stats.get(status.category, [])
+    if not reports:
+        return
+
+    count = len(reports)
+    heading_markup = _golden_markup(status, bold=True)
+    line_markup = _golden_markup(status)
+    terminalreporter.write_sep(
+        "=", _pluralize_category(count, status.category), **heading_markup
+    )
+    for report in reports:
+        path = _golden_path_from_report(report)
+        suffix = f": {path}" if path else ""
+        terminalreporter.write_line(
+            f"{status.word} {report.nodeid}{suffix}", **line_markup
+        )
+
+    if config.option.tbstyle != "no":
+        for report in reports:
+            terminalreporter.write_sep(
+                "_",
+                terminalreporter._getfailureheadline(report),  # type: ignore[attr-defined]
+                **heading_markup,
+            )
+            terminalreporter._outrep_summary(report)  # type: ignore[attr-defined]
+            terminalreporter._handle_teardown_sections(report.id)  # type: ignore[attr-defined]
+
+    # pytest only pluralizes a few built-in category names.  Rename the stats
+    # bucket to an explicitly pluralized one so the final summary line reads
+    # "1 golden mismatch" / "2 golden mismatches" for the default category.
+    plural_category = _pluralize_category(count, status.category)
+    if plural_category != status.category:
+        terminalreporter.stats[plural_category] = reports
+        del terminalreporter.stats[status.category]
+        terminalreporter._known_types = None  # type: ignore[attr-defined]
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     output_dir = _failure_output_dir(session.config)
     if output_dir is None or not output_dir.is_dir():
         return
+
+    is_worker = hasattr(session.config, "workerinput")
+    if (
+        not is_worker
+        and not session.config.option.collectonly
+        and not getattr(session, "_shiny_collection_failed", False)
+    ):
+        expected = getattr(session, "_shiny_expected_failure_paths", None)
+        if expected is not None:
+            for stale_path in output_dir.rglob("*.md"):
+                relative_path = stale_path.relative_to(output_dir)
+                if relative_path not in expected:
+                    stale_path.unlink()
 
     unlink_count = 0
 

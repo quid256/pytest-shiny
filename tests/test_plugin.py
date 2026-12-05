@@ -77,6 +77,15 @@ def _staged_contents(pytester: pytest.Pytester, path: Path) -> str:
     return _git(pytester, "show", f":{relative}").stdout
 
 
+def _assert_golden_failure(
+    result: pytest.RunResult, count: int = 1, noun: str = "golden mismatch"
+) -> None:
+    assert result.ret != 0
+    if count != 1 and noun == "golden mismatch":
+        noun = "golden mismatches"
+    result.stdout.fnmatch_lines([f"*{count} {noun}*"])
+
+
 # ---------------------------------------------------------------------------
 # Basic behavior
 # ---------------------------------------------------------------------------
@@ -93,7 +102,7 @@ def test_missing_golden_file_is_created_and_fails(pytester: pytest.Pytester) -> 
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*not tracked by git*"])
 
     golden = _golden_path(pytester, "test_output")
@@ -130,7 +139,7 @@ def test_mismatch_fails_updates_worktree_and_shows_diff(
     golden = _stage_golden(pytester, "test_output", "old\n")
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(
         [
             "*didn't match its staged version*",
@@ -159,7 +168,7 @@ def test_changed_output_can_be_staged_with_flag(pytester: pytest.Pytester) -> No
     golden = _stage_golden(pytester, "test_output", "old\n")
 
     result = pytester.runpytest("--stage-golden")
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*staged the new version*"])
     assert golden.read_text() == "new\n"
     assert _staged_contents(pytester, golden) == "new\n"
@@ -178,7 +187,7 @@ def test_stage_golden_can_stage_a_new_file(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest("--stage-golden")
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*generated and staged it*"])
 
     golden = _golden_path(pytester, "test_output")
@@ -200,7 +209,7 @@ def test_dirty_golden_file_fails_even_when_output_matches(
     golden.write_text("dirty\n")
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*didn't match its staged version*"])
     assert golden.read_text() == "dirty\n"
 
@@ -234,7 +243,7 @@ def test_golden_file_must_end_with_a_newline(pytester: pytest.Pytester) -> None:
     golden = _stage_golden(pytester, "test_output", "hello")
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     assert golden.read_text() == "hello\n"
 
     _stage_path(pytester, golden)
@@ -253,7 +262,7 @@ def test_gitignored_golden_file_fails_loudly(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*ignored by git*"])
     assert not _golden_path(pytester, "test_output").exists()
 
@@ -270,7 +279,7 @@ def test_git_filter_on_golden_files_fails_loudly(pytester: pytest.Pytester) -> N
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*do not support git filters*"])
 
 
@@ -288,7 +297,7 @@ def test_non_git_directory_fails_loudly(
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*require a git work tree*"])
 
 
@@ -341,7 +350,7 @@ def test_diff_levels_align_keyed_lines(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
 
     output = result.stdout.str()
     expected_pairs = (
@@ -394,7 +403,7 @@ def test_diff_levels_align_hierarchical_headers(
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
 
     output = result.stdout.str()
     expected_pairs = [
@@ -418,7 +427,7 @@ def test_diff_uses_ansi_colors_when_enabled(pytester: pytest.Pytester) -> None:
     _stage_golden(pytester, "test_output", "old\n")
 
     result = pytester.runpytest("--color=yes")
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
 
     output = result.stdout.str()
     assert "\x1b[31m-old\x1b[0m" in output
@@ -457,7 +466,7 @@ def test_stderr_is_captured(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
 
     golden = _golden_path(pytester, "test_output")
     contents = golden.read_text()
@@ -481,7 +490,7 @@ def test_marker_wraps_entire_test(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
     result.stdout.fnmatch_lines(["*not tracked by git*"])
 
     golden = _golden_path(pytester, "test_marked")
@@ -504,7 +513,7 @@ def test_marker_accepts_name(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
 
     golden = _golden_path(pytester, "test_marked", name="part-two")
     assert golden.read_text() == "second part\n"
@@ -526,7 +535,7 @@ def test_decorator_wraps_entire_test(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
 
     golden = _golden_path(pytester, "test_decorated")
     assert golden.read_text() == "decorated output\n"
@@ -548,7 +557,7 @@ def test_decorator_accepts_name(pytester: pytest.Pytester) -> None:
     )
 
     result = pytester.runpytest()
-    result.assert_outcomes(failed=1)
+    _assert_golden_failure(result)
 
     golden = _golden_path(pytester, "test_decorated", name="part-two")
     assert golden.read_text() == "second part\n"
@@ -614,6 +623,119 @@ def test_stale_failure_output_is_removed(pytester: pytest.Pytester) -> None:
     assert not failure_file.exists()
 
 
+def test_failure_output_for_removed_test_is_removed(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_removed="""
+        def test_removed():
+            assert False
+
+        def test_kept():
+            pass
+        """
+    )
+    failure_file = (
+        pytester.path
+        / "tests"
+        / "failure_outputs"
+        / "test_removed"
+        / "test_removed.md"
+    )
+
+    pytester.runpytest().assert_outcomes(failed=1, passed=1)
+    assert failure_file.is_file()
+
+    pytester.makepyfile(
+        test_removed="""
+        def test_kept():
+            pass
+        """
+    )
+    pytester.runpytest().assert_outcomes(passed=1)
+
+    assert not failure_file.exists()
+
+
+def test_failure_output_for_deleted_module_is_removed(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_gone="""
+        def test_gone():
+            assert False
+        """
+    )
+    failure_file = (
+        pytester.path / "tests" / "failure_outputs" / "test_gone" / "test_gone.md"
+    )
+
+    pytester.runpytest().assert_outcomes(failed=1)
+    assert failure_file.is_file()
+
+    (pytester.path / "test_gone.py").unlink()
+    pytester.makepyfile(
+        test_other="""
+        def test_other():
+            pass
+        """
+    )
+    pytester.runpytest().assert_outcomes(passed=1)
+
+    assert not failure_file.exists()
+
+
+def test_failure_output_for_deselected_test_is_kept(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_outputs="""
+        def test_fail():
+            assert False
+
+        def test_pass():
+            pass
+        """
+    )
+    failure_file = (
+        pytester.path
+        / "tests"
+        / "failure_outputs"
+        / "test_outputs"
+        / "test_fail.md"
+    )
+
+    pytester.runpytest().assert_outcomes(failed=1, passed=1)
+    assert failure_file.is_file()
+
+    pytester.runpytest("-k", "test_pass").assert_outcomes(passed=1, deselected=1)
+
+    assert failure_file.is_file()
+
+
+def test_failure_outputs_are_kept_on_collection_error(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_fail="""
+        def test_fail():
+            assert False
+        """
+    )
+    failure_file = (
+        pytester.path / "tests" / "failure_outputs" / "test_fail" / "test_fail.md"
+    )
+
+    pytester.runpytest().assert_outcomes(failed=1)
+    assert failure_file.is_file()
+
+    pytester.makepyfile("test_broken=def test_broken(:\n")
+    result = pytester.runpytest()
+    assert result.ret != 0
+
+    assert failure_file.is_file()
+
+
 def test_failure_output_can_be_disabled(pytester: pytest.Pytester) -> None:
     pytester.makeini(
         """
@@ -631,3 +753,319 @@ def test_failure_output_can_be_disabled(pytester: pytest.Pytester) -> None:
     pytester.runpytest().assert_outcomes(failed=1)
 
     assert not (pytester.path / "tests" / "failure_outputs").exists()
+
+
+# ---------------------------------------------------------------------------
+# Golden failure status
+# ---------------------------------------------------------------------------
+
+
+def test_golden_failure_has_distinct_status_and_summary(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_golden="""
+        def test_golden(golden_file):
+            with golden_file():
+                print("new")
+
+        def test_real_failure():
+            assert 1 == 2
+        """
+    )
+    _stage_golden(pytester, "test_golden", "old\n")
+
+    result = pytester.runpytest()
+    assert result.ret != 0
+    result.stdout.fnmatch_lines(
+        [
+            "*golden mismatch*",
+            "*GOLDEN test_golden.py::test_golden*",
+            "*FAILED test_golden.py::test_real_failure*",
+            "*1 failed, 1 golden mismatch*",
+        ]
+    )
+    # The golden traceback is still visible, but in its own section.
+    assert "GoldenFileError" in result.stdout.str()
+
+
+def test_multiple_golden_failures_are_pluralized(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_golden="""
+        def test_one(golden_file):
+            with golden_file(path="one.txt"):
+                print("new one")
+
+        def test_two(golden_file):
+            with golden_file(path="two.txt"):
+                print("new two")
+        """
+    )
+    datadir = pytester.path / "test_golden"
+    datadir.mkdir()
+    for stem in ("one", "two"):
+        path = datadir / f"{stem}.txt"
+        path.write_text("old\n")
+        _stage_path(pytester, path)
+
+    result = pytester.runpytest()
+    _assert_golden_failure(result, count=2)
+    result.stdout.fnmatch_lines(["*2 golden mismatches*"])
+
+
+def test_golden_status_is_configurable(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_golden="""
+        def test_golden(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _stage_golden(pytester, "test_golden", "old\n")
+
+    result = pytester.runpytest(
+        "--golden-status-letter=M",
+        "--golden-status-category=needs restage",
+        "--golden-status-word=RESTAGE",
+    )
+    _assert_golden_failure(result, noun="needs restage")
+    result.stdout.fnmatch_lines(
+        [
+            "*test_golden.py M*",
+            "*needs restage*",
+            "*RESTAGE test_golden.py::test_golden*",
+        ]
+    )
+
+
+def test_golden_status_can_be_configured_in_ini(pytester: pytest.Pytester) -> None:
+    pytester.makeini(
+        """
+        [pytest]
+        shiny_golden_status_letter = M
+        shiny_golden_status_category = needs review
+        shiny_golden_status_word = REVIEW
+        """
+    )
+    pytester.makepyfile(
+        test_golden="""
+        def test_golden(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _stage_golden(pytester, "test_golden", "old\n")
+
+    result = pytester.runpytest()
+    _assert_golden_failure(result, noun="needs review")
+    result.stdout.fnmatch_lines(
+        [
+            "*test_golden.py M*",
+            "*needs review*",
+            "*REVIEW test_golden.py::test_golden*",
+        ]
+    )
+
+
+def test_golden_status_can_be_disabled(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_golden="""
+        def test_golden(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    _stage_golden(pytester, "test_golden", "old\n")
+
+    result = pytester.runpytest("--no-golden-status")
+    result.assert_outcomes(failed=1)
+    output = result.stdout.str()
+    assert "GOLDEN test_golden.py" not in output
+    assert "golden mismatch in" not in output
+
+
+def test_golden_failure_metadata_is_available_to_plugins(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makeconftest(
+        """
+        from pathlib import Path
+
+        from pytest_shiny import is_golden_failure
+
+        def pytest_runtest_logreport(report):
+            if report.when == "call" and is_golden_failure(report):
+                metadata = dict(report.user_properties)
+                Path("golden-metadata.txt").write_text(repr(metadata))
+        """
+    )
+    pytester.makepyfile(
+        test_golden="""
+        def test_golden(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    golden = _stage_golden(pytester, "test_golden", "old\n")
+
+    result = pytester.runpytest()
+    _assert_golden_failure(result)
+
+    metadata = (pytester.path / "golden-metadata.txt").read_text()
+    assert "'pytest-shiny.golden-failure': True" in metadata
+    assert "'pytest-shiny.golden-file':" in metadata
+    assert str(golden) in metadata
+
+
+# ---------------------------------------------------------------------------
+# Explicit golden paths
+# ---------------------------------------------------------------------------
+
+
+def test_fixture_accepts_nested_relative_path(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file(path="abs_i8/ir1.txt"):
+                print("hello")
+        """
+    )
+    golden = pytester.path / "test_output" / "abs_i8" / "ir1.txt"
+    golden.parent.mkdir(parents=True)
+    golden.write_text("hello\n")
+    _stage_path(pytester, golden)
+
+    pytester.runpytest().assert_outcomes(passed=1)
+    assert not (pytester.path / "test_output" / "test_output.txt").exists()
+
+
+def test_marker_accepts_path(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_marked="""
+        import pytest
+
+        @pytest.mark.golden_file(path="group/case.txt")
+        def test_marked():
+            print("hello")
+        """
+    )
+    golden = pytester.path / "test_marked" / "group" / "case.txt"
+    golden.parent.mkdir(parents=True)
+    golden.write_text("hello\n")
+    _stage_path(pytester, golden)
+
+    pytester.runpytest().assert_outcomes(passed=1)
+
+
+def test_decorator_accepts_path(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_decorated="""
+        from pytest_shiny import golden_file
+
+        @golden_file(path="group/case.txt")
+        def test_decorated():
+            print("hello")
+        """
+    )
+    golden = pytester.path / "test_decorated" / "group" / "case.txt"
+    golden.parent.mkdir(parents=True)
+    golden.write_text("hello\n")
+    _stage_path(pytester, golden)
+
+    pytester.runpytest().assert_outcomes(passed=1)
+
+
+# ---------------------------------------------------------------------------
+# Compare-only mode
+# ---------------------------------------------------------------------------
+
+
+def test_golden_no_write_leaves_mismatched_worktree_unchanged(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    golden = _stage_golden(pytester, "test_output", "old\n")
+
+    result = pytester.runpytest("--golden-no-write")
+    _assert_golden_failure(result)
+    result.stdout.fnmatch_lines(["*worktree file was left unchanged*"])
+    assert golden.read_text() == "old\n"
+    assert _staged_contents(pytester, golden) == "old\n"
+
+
+def test_golden_no_write_does_not_create_missing_file(
+    pytester: pytest.Pytester,
+) -> None:
+    _init_repo(pytester)
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("hello")
+        """
+    )
+
+    result = pytester.runpytest("--golden-no-write")
+    _assert_golden_failure(result)
+    result.stdout.fnmatch_lines(["*it was not generated*"])
+    assert not _golden_path(pytester, "test_output").exists()
+
+
+def test_golden_no_write_does_not_sync_a_matching_dirty_file(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("hello")
+        """
+    )
+    golden = _stage_golden(pytester, "test_output", "hello\n")
+    golden.write_text("dirty\n")
+
+    pytester.runpytest("--golden-no-write").assert_outcomes(passed=1)
+    assert golden.read_text() == "dirty\n"
+
+
+def test_golden_no_write_conflicts_with_stage_golden(
+    pytester: pytest.Pytester,
+) -> None:
+    result = pytester.runpytest("--golden-no-write", "--stage-golden")
+    assert result.ret != 0
+    output = result.stdout.str() + result.stderr.str()
+    assert "cannot be combined" in output
+
+
+def test_invalid_golden_status_color_fails_early(pytester: pytest.Pytester) -> None:
+    result = pytester.runpytest("--golden-status-color=chartreuse")
+    assert result.ret != 0
+    output = result.stdout.str() + result.stderr.str()
+    assert "Unknown golden status color" in output
+
+
+def test_golden_no_write_can_be_enabled_in_ini(pytester: pytest.Pytester) -> None:
+    pytester.makeini(
+        """
+        [pytest]
+        shiny_golden_no_write = true
+        """
+    )
+    pytester.makepyfile(
+        test_output="""
+        def test_output(golden_file):
+            with golden_file():
+                print("new")
+        """
+    )
+    golden = _stage_golden(pytester, "test_output", "old\n")
+
+    result = pytester.runpytest()
+    _assert_golden_failure(result)
+    assert golden.read_text() == "old\n"
